@@ -28,6 +28,7 @@ object MediaCopier {
         val perGroup = LinkedHashMap<String, Int>()
         var duplicates = 0
         var errors = 0
+        val entries = ArrayList<HistoryEntry>()
         val total get() = perGroup.values.sum()
     }
 
@@ -138,7 +139,7 @@ object MediaCopier {
     fun save(c: Context, list: List<Candidate>, progress: (Int) -> Unit = {}): Result {
         val res = Result()
         list.forEachIndexed { i, cand ->
-            when (copyIfNew(c, cand.file, cand.video, cand.group)) {
+            when (copyIfNew(c, cand.file, cand.video, cand.group, res)) {
                 CopyResult.COPIED -> res.perGroup[cand.group] = (res.perGroup[cand.group] ?: 0) + 1
                 CopyResult.DUPLICATE -> res.duplicates++
                 CopyResult.ERROR -> res.errors++
@@ -152,7 +153,7 @@ object MediaCopier {
     enum class CopyResult { COPIED, DUPLICATE, SKIPPED, ERROR }
 
     @Synchronized
-    private fun copyIfNew(c: Context, f: File, video: Boolean, group: String): CopyResult {
+    private fun copyIfNew(c: Context, f: File, video: Boolean, group: String, res: Result? = null): CopyResult {
         if (!f.isFile || f.length() == 0L) return CopyResult.SKIPPED
         val key = f.absolutePath + "|" + f.length()
         if (Prefs.isSeenFile(c, key)) return CopyResult.SKIPPED
@@ -164,7 +165,9 @@ object MediaCopier {
             }
             val uri = copyToGallery(c, f, video, group)
             Prefs.markFile(c, key, hash)
-            Prefs.addHistory(c, HistoryEntry(System.currentTimeMillis(), group, f.name, uri.toString(), video, false))
+            val entry = HistoryEntry(System.currentTimeMillis(), group, f.name, uri.toString(), video, false, key, hash)
+            Prefs.addHistory(c, entry)
+            res?.entries?.add(entry)
             CopyResult.COPIED
         } catch (e: Exception) {
             CopyResult.ERROR
@@ -237,6 +240,7 @@ object MediaCopier {
     fun undo(c: Context, e: HistoryEntry): Boolean = try {
         c.contentResolver.delete(Uri.parse(e.uri), null, null)
         Prefs.markUndone(c, e.uri)
+        Prefs.unmarkFile(c, e.fileKey, e.hash)
         true
     } catch (ex: Exception) {
         false

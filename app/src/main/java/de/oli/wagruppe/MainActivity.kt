@@ -2,21 +2,25 @@ package de.oli.wagruppe
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import android.util.Size
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -24,6 +28,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -34,28 +39,50 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 /**
- * Hauptbildschirm: zeigt die gefundenen Bilder/Videos der Gruppen als Raster, nach Tagen sortiert.
- * Antippen = auswählen/abwählen, „Alle“ beim Tag = ganzen Tag auswählen, lange drücken = groß ansehen.
+ * Hauptbildschirm mit drei wählbaren Ansichten:
+ *  A „Klar & ruhig“: ein großes Raster, großer Speichern-Knopf
+ *  B „Nach Tagen“:   Gruppen-Chips oben, Tagesabschnitte mit „Alle ✓“
+ *  C „Wischen“:      ein Bild groß, nach rechts = speichern, nach links = überspringen
+ * Überall: antippen = auswählen, lange drücken = groß ansehen.
  */
 class MainActivity : Activity() {
 
-    private val cols = 3
     private var candidates: List<MediaCopier.Candidate> = emptyList()
-    private val selected = LinkedHashSet<String>()     // Schlüssel der ausgewählten Dateien
-    private var rows: List<Any> = emptyList()           // DayHeader oder List<Candidate>
+    private val selected = LinkedHashSet<String>()
+    private var groupFilter: String? = null
+    private var rows: List<Any> = emptyList()
+    private var cols = 3
     @Volatile private var busy = false
+    private var layoutMode = Prefs.LAYOUT_DAYS
+    private var setupShown = false
 
-    private lateinit var banner: TextView
-    private lateinit var info: TextView
-    private lateinit var list: ListView
-    private lateinit var saveButton: Button
-    private lateinit var selectAllButton: Button
+    private lateinit var banner: LinearLayout
+    private lateinit var bannerText: TextView
+    private lateinit var bannerFix: Button
+    private lateinit var content: FrameLayout
+    private lateinit var undoBar: LinearLayout
+    private lateinit var undoText: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastSaved: List<HistoryEntry> = emptyList()
+
+    // Raster-Ansichten
+    private var info: TextView? = null
+    private var selectAllButton: Button? = null
+    private var saveButton: Button? = null
+    private var chipsBox: LinearLayout? = null
     private val adapter = GridAdapter()
 
+    // Wisch-Ansicht
+    private var swipeIndex = 0
+    private var swipeList: List<MediaCopier.Candidate> = emptyList()
+
     private val thumbPool = Executors.newFixedThreadPool(3)
+    private val durations = ConcurrentHashMap<String, Long>()
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -66,36 +93,30 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        banner = TextView(this).apply {
-            textSize = 15f; setPadding(dp(12), dp(10), dp(12), dp(10)); visibility = View.GONE
+        banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(8), dp(8))
         }
+        bannerText = TextView(this).apply { textSize = 14f; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
+        bannerFix = Button(this).apply { text = "Beheben"; isAllCaps = false }
+        banner.addView(bannerText); banner.addView(bannerFix)
         root.addView(banner)
 
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), 0) }
-        info = TextView(this).apply {
-            textSize = 14f; gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)
-        }
-        bar.addView(info)
-        selectAllButton = Button(this).apply { text = "Alle auswählen"; setOnClickListener { toggleAll() } }
-        bar.addView(selectAllButton)
-        root.addView(bar)
+        content = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
+        root.addView(content)
 
-        list = ListView(this).apply {
-            adapter = this@MainActivity.adapter
-            divider = null
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+        undoBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(6), dp(8), dp(6)); setBackgroundColor(Color.rgb(50, 50, 50)); visibility = View.GONE
         }
-        root.addView(list)
-
-        saveButton = Button(this).apply {
-            textSize = 17f
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(8), dp(4), dp(8), dp(8)) }
-            setOnClickListener { saveSelected() }
-        }
-        root.addView(saveButton)
+        undoText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
+        undoBar.addView(undoText)
+        undoBar.addView(Button(this).apply {
+            text = "Rückgängig"; isAllCaps = false; setTextColor(Ui.GREEN); setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { undoLast() }
+        })
+        root.addView(undoBar)
         setContentView(root)
-        updateBar()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -103,60 +124,142 @@ class MainActivity : Activity() {
         return true
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        openSettings(); return true
-    }
+    override fun onOptionsItemSelected(item: MenuItem): Boolean { Setup.openSettings(this); return true }
 
     override fun onResume() {
         super.onResume()
+        if (!setupShown && !Prefs.setupDone(this) && !Setup.complete(this)) {
+            setupShown = true
+            startActivity(Intent(this, SetupActivity::class.java))
+            return
+        }
+        updateBanner()
+        val mode = Prefs.layout(this)
+        if (mode != layoutMode || content.childCount == 0) { layoutMode = mode; buildLayout() }
         load()
     }
 
     override fun onDestroy() {
         thumbPool.shutdownNow()
+        handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    // ---------- Daten laden ----------
+    // ---------- Ampel ----------
+    private fun updateBanner() {
+        val s = Setup.status(this)
+        val col = when (s.level) {
+            Setup.Level.RED -> Color.argb(70, 230, 60, 60)
+            Setup.Level.YELLOW -> Color.argb(70, 255, 180, 0)
+            Setup.Level.GREEN -> Color.argb(45, 37, 211, 102)
+        }
+        val dot = when (s.level) { Setup.Level.RED -> "🔴"; Setup.Level.YELLOW -> "🟡"; Setup.Level.GREEN -> "🟢" }
+        banner.setBackgroundColor(col)
+        bannerText.text = "$dot  ${s.text}"
+        val fix = s.fix
+        bannerFix.visibility = if (fix != null) View.VISIBLE else View.GONE
+        bannerFix.setOnClickListener { fix?.invoke(this) }
+    }
+
+    // ---------- Laden ----------
     private fun load() {
         if (busy) return
-        val problem = setupProblem()
-        if (problem != null) {
-            banner.text = "⚠️ $problem\nHier tippen zum Einrichten."
-            banner.setBackgroundColor(Color.argb(60, 255, 170, 0))
-            banner.visibility = View.VISIBLE
-            banner.setOnClickListener { openSettings() }
-        } else banner.visibility = View.GONE
-
-        if (!MediaCopier.hasStorageAccess(this) || Prefs.groups(this).isEmpty()) {
-            candidates = emptyList(); buildRows(); return
-        }
+        if (!MediaCopier.hasStorageAccess(this) || Prefs.groups(this).isEmpty()) { setCandidates(emptyList()); return }
         busy = true
-        info.text = "Suche Bilder und Videos…"
+        info?.text = "Suche Bilder und Videos…"
         Thread {
             val found = try { MediaCopier.findCandidates(this) } catch (e: Exception) { emptyList() }
-            if (Prefs.autoSave(this)) {
+            if (Prefs.autoSave(this) && found.any { !it.saved }) {
                 val r = MediaCopier.save(this, found.filter { !it.saved })
-                val again = MediaCopier.findCandidates(this)
-                runOnUiThread { busy = false; setCandidates(again); if (r.total > 0 || r.errors > 0) showResult(r) }
+                val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { found }
+                runOnUiThread { busy = false; setCandidates(again); showUndo(r) }
             } else runOnUiThread { busy = false; setCandidates(found) }
         }.start()
     }
 
     private fun setCandidates(found: List<MediaCopier.Candidate>) {
         candidates = found
-        val keys = found.filter { !it.saved }.map { it.key }.toSet()
-        selected.retainAll(keys)
-        buildRows()
+        selected.retainAll(found.filter { !it.saved }.map { it.key }.toSet())
+        if (groupFilter != null && found.none { it.group == groupFilter }) groupFilter = null
+        if (layoutMode == Prefs.LAYOUT_SWIPE) {
+            swipeList = found.filter { !it.saved && !Prefs.isSkipped(this, it.key) }.sortedBy { it.time }
+            swipeIndex = 0
+            renderSwipe()
+        } else {
+            buildChips(); buildRows()
+        }
+    }
+
+    private fun buildLayout() {
+        content.removeAllViews()
+        info = null; selectAllButton = null; saveButton = null; chipsBox = null
+        if (layoutMode == Prefs.LAYOUT_SWIPE) return   // wird in renderSwipe gebaut
+        val clean = layoutMode == Prefs.LAYOUT_CLEAN
+        cols = if (clean) 2 else 3
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        if (!clean) {
+            chipsBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(6), dp(8), 0) }
+            col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chipsBox) })
+        }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(4), dp(8), dp(4))
+        }
+        info = TextView(this).apply { textSize = if (clean) 16f else 14f; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
+        bar.addView(info)
+        selectAllButton = Button(this).apply { isAllCaps = false; setOnClickListener { toggleAll() } }
+        bar.addView(selectAllButton)
+        col.addView(bar)
+
+        col.addView(ListView(this).apply {
+            adapter = this@MainActivity.adapter; divider = null
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+        })
+        saveButton = Ui.pillButton(this, "").apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(16), dp(6), dp(16), dp(10)) }
+            setOnClickListener { saveSelected() }
+        }
+        col.addView(saveButton)
+        content.addView(col)
+        updateBar()
+    }
+
+    // ---------- Raster (A und B) ----------
+    private fun visible() = candidates.filter { groupFilter == null || it.group == groupFilter }
+
+    private fun buildChips() {
+        val box = chipsBox ?: return
+        box.removeAllViews()
+        val groups = candidates.map { it.group }.distinct()
+        if (groups.size < 2) { (box.parent as View).visibility = View.GONE; return }
+        (box.parent as View).visibility = View.VISIBLE
+        (listOf<String?>(null) + groups).forEach { g ->
+            val on = g == groupFilter
+            box.addView(TextView(this).apply {
+                text = g ?: "Alle"; textSize = 14f
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setTextColor(if (on) Color.WHITE else Ui.DARK_GREEN)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    if (on) setColor(Ui.GREEN) else { setColor(Color.TRANSPARENT); setStroke(dp(1), Ui.GREEN) }
+                }
+                layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) }
+                setOnClickListener { groupFilter = g; buildChips(); buildRows() }
+            })
+        }
     }
 
     private fun buildRows() {
         val out = ArrayList<Any>()
-        val dayFmt = SimpleDateFormat("EEEE, d. MMMM", Locale.GERMANY)
-        val byDay = candidates.groupBy { dayKey(it.time) }
-        for ((_, items) in byDay) {
-            out.add(DayHeader(dayLabel(items.first().time, dayFmt), items))
+        val items = visible()
+        if (layoutMode == Prefs.LAYOUT_CLEAN) {
             items.chunked(cols).forEach { out.add(it) }
+        } else {
+            val dayFmt = SimpleDateFormat("EEEE, d. MMMM", Locale.GERMANY)
+            for ((_, day) in items.groupBy { dayKey(it.time) }) {
+                out.add(DayHeader(dayLabel(day.first().time, dayFmt), day))
+                day.chunked(cols).forEach { out.add(it) }
+            }
         }
         rows = out
         adapter.notifyDataSetChanged()
@@ -169,13 +272,9 @@ class MainActivity : Activity() {
     }
 
     private fun dayLabel(t: Long, f: SimpleDateFormat): String {
-        val today = dayKey(System.currentTimeMillis())
-        val yesterday = dayKey(System.currentTimeMillis() - 86_400_000L)
-        return when (dayKey(t)) { today -> "Heute"; yesterday -> "Gestern"; else -> f.format(Date(t)) }
+        val now = System.currentTimeMillis()
+        return when (dayKey(t)) { dayKey(now) -> "Heute"; dayKey(now - 86_400_000L) -> "Gestern"; else -> f.format(Date(t)) }
     }
-
-    // ---------- Auswahl ----------
-    private fun selectable() = candidates.filter { !it.saved }
 
     private fun toggle(c: MediaCopier.Candidate) {
         if (c.saved) return
@@ -190,52 +289,211 @@ class MainActivity : Activity() {
     }
 
     private fun toggleAll() {
-        val keys = selectable().map { it.key }
-        if (keys.isNotEmpty() && keys.all { it in selected }) selected.clear() else selected.addAll(keys)
+        val keys = visible().filter { !it.saved }.map { it.key }
+        if (keys.isNotEmpty() && keys.all { it in selected }) selected.removeAll(keys.toSet()) else selected.addAll(keys)
         adapter.notifyDataSetChanged(); updateBar()
     }
 
     private fun updateBar() {
-        val open = selectable().size
-        val saved = candidates.size - open
-        info.text = when {
+        val vis = visible()
+        val open = vis.count { !it.saved }
+        info?.text = when {
             busy -> "Suche Bilder und Videos…"
-            candidates.isEmpty() -> "Noch nichts gefunden"
-            else -> "$open neu, $saved schon gespeichert"
+            vis.isEmpty() -> "Noch nichts gefunden. Neue Bilder aus deinen Gruppen erscheinen hier."
+            else -> "$open neu · ${vis.size - open} schon gespeichert"
         }
-        selectAllButton.visibility = if (open > 0) View.VISIBLE else View.GONE
-        selectAllButton.text = if (open > 0 && selected.size == open) "Keine auswählen" else "Alle auswählen"
-        saveButton.isEnabled = selected.isNotEmpty() && !busy
-        saveButton.text = if (selected.isEmpty()) "Bilder antippen zum Auswählen" else "${selected.size} speichern"
+        selectAllButton?.visibility = if (open > 0) View.VISIBLE else View.GONE
+        selectAllButton?.text = if (open > 0 && vis.filter { !it.saved }.all { it.key in selected }) "Keine auswählen" else "Alle auswählen"
+        saveButton?.isEnabled = selected.isNotEmpty() && !busy
+        saveButton?.text = if (selected.isEmpty()) "Bilder antippen zum Auswählen" else "${selected.size} speichern"
     }
 
-    // ---------- Speichern ----------
     private fun saveSelected() {
         val todo = candidates.filter { it.key in selected }
         if (todo.isEmpty() || busy) return
         busy = true
-        saveButton.isEnabled = false
+        saveButton?.isEnabled = false
         Thread {
-            val r = MediaCopier.save(this, todo) { n -> runOnUiThread { saveButton.text = "Speichere $n von ${todo.size}…" } }
+            val r = MediaCopier.save(this, todo) { n -> runOnUiThread { saveButton?.text = "Speichere $n von ${todo.size}…" } }
             val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { candidates }
-            runOnUiThread {
-                busy = false
-                selected.clear()
-                setCandidates(again)
-                showResult(r)
-            }
+            runOnUiThread { busy = false; selected.clear(); setCandidates(again); showUndo(r) }
         }.start()
     }
 
-    private fun showResult(r: MediaCopier.Result) {
-        val msg = (if (r.total == 0) "Nichts Neues gespeichert."
-        else "✅ ${r.total} gespeichert:\n" + r.perGroup.entries.joinToString("\n") { "• ${it.value} im Album „WhatsApp ${it.key}“" }) +
-            (if (r.duplicates > 0) "\n\n${r.duplicates} waren schon vorhanden (doppelt) und wurden übersprungen." else "") +
-            (if (r.errors > 0) "\n\n⚠️ ${r.errors} Datei(en) konnten nicht kopiert werden." else "")
-        AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
+    // ---------- Rückgängig-Leiste ----------
+    private fun showUndo(r: MediaCopier.Result) {
+        lastSaved = r.entries.toList()
+        val parts = ArrayList<String>()
+        parts.add(if (r.total == 0) "Nichts Neues gespeichert" else "✅ ${r.total} gespeichert" +
+            if (r.perGroup.size > 1) " (" + r.perGroup.entries.joinToString(", ") { "${it.value} ${it.key}" } + ")" else " in „WhatsApp ${r.perGroup.keys.first()}“")
+        if (r.duplicates > 0) parts.add("${r.duplicates} doppelt übersprungen")
+        if (r.errors > 0) parts.add("⚠️ ${r.errors} fehlgeschlagen")
+        undoText.text = parts.joinToString(" · ")
+        (undoBar.getChildAt(1) as Button).apply {
+            visibility = if (lastSaved.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener { undoLast() }
+        }
+        undoBar.visibility = View.VISIBLE
+        handler.removeCallbacksAndMessages("undo")
+        handler.postAtTime({ undoBar.visibility = View.GONE }, "undo", android.os.SystemClock.uptimeMillis() + 8_000L)
     }
 
-    // ---------- Vorschau (lange drücken) ----------
+    private fun undoLast() {
+        val list = lastSaved
+        lastSaved = emptyList()
+        undoBar.visibility = View.GONE
+        if (list.isEmpty()) return
+        Thread {
+            list.forEach { MediaCopier.undo(this, it) }
+            val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { candidates }
+            runOnUiThread { setCandidates(again) }
+        }.start()
+    }
+
+    // ---------- Wisch-Ansicht (C) ----------
+    private fun renderSwipe() {
+        content.removeAllViews()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(10)) }
+        content.addView(col)
+        if (busy) { col.addView(centerText("Suche Bilder und Videos…")); return }
+        if (swipeIndex >= swipeList.size) {
+            col.addView(centerText(if (swipeList.isEmpty()) "Keine neuen Bilder oder Videos. 🎉\nNeue Medien aus deinen Gruppen erscheinen hier."
+            else "Fertig! Alle ${swipeList.size} angesehen. 🎉"))
+            return
+        }
+        val c = swipeList[swipeIndex]
+        val fmt = SimpleDateFormat("EEE dd.MM. HH:mm", Locale.GERMANY)
+        col.addView(TextView(this).apply {
+            text = "${swipeIndex + 1} / ${swipeList.size}   ·   ${c.group}   ·   ${fmt.format(Date(c.time))}"
+            textSize = 15f; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8))
+        })
+
+        val card = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            setBackgroundColor(Color.argb(30, 128, 128, 128))
+        }
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        card.addView(img, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        val badge = badgeView()
+        card.addView(badge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
+        val hint = TextView(this).apply { textSize = 28f; setTypeface(typeface, Typeface.BOLD); alpha = 0f; setPadding(dp(16), dp(16), dp(16), dp(16)) }
+        card.addView(hint, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        col.addView(card)
+        loadLarge(c, img, badge)
+
+        // Wischen
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean { preview(c); return true }
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                val start = e1 ?: return false
+                val tx = e2.rawX - start.rawX
+                card.translationX = tx; card.rotation = tx / 40f
+                hint.text = if (tx > 0) "SPEICHERN ♥" else "ÜBERSPRINGEN ✕"
+                hint.setTextColor(if (tx > 0) Ui.GREEN else Color.rgb(230, 60, 60))
+                hint.alpha = (abs(tx) / dp(120)).coerceAtMost(1f)
+                return true
+            }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (abs(vx) > abs(vy) && abs(vx) > 800) { decide(c, card, vx > 0); return true }
+                return false
+            }
+        })
+        card.setOnTouchListener { _, ev ->
+            val handled = detector.onTouchEvent(ev)
+            if (ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) {
+                when {
+                    card.translationX > dp(120) -> decide(c, card, true)
+                    card.translationX < -dp(120) -> decide(c, card, false)
+                    else -> { card.animate().translationX(0f).rotation(0f).setDuration(150).start(); hint.alpha = 0f }
+                }
+            }
+            handled
+        }
+
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        buttons.addView(Button(this).apply {
+            text = "✕  Überspringen"; isAllCaps = false; textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, dp(6), 0) }
+            setOnClickListener { decide(c, card, false) }
+        })
+        buttons.addView(Ui.pillButton(this, "♥  Speichern").apply {
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, 0, 0) }
+            setOnClickListener { decide(c, card, true) }
+        })
+        col.addView(buttons)
+        col.addView(TextView(this).apply {
+            text = "Nach rechts wischen = speichern · nach links = überspringen · antippen = groß ansehen"
+            textSize = 12f; gravity = Gravity.CENTER; setTextColor(Color.GRAY); setPadding(0, dp(6), 0, 0)
+        })
+    }
+
+    private fun decide(c: MediaCopier.Candidate, card: View, save: Boolean) {
+        val w = content.width.toFloat().coerceAtLeast(1000f)
+        card.setOnTouchListener(null)
+        card.animate().translationX(if (save) w else -w).rotation(if (save) 20f else -20f).setDuration(180).withEndAction {
+            swipeIndex++
+            renderSwipe()
+        }.start()
+        if (save) Thread {
+            val r = MediaCopier.save(this, listOf(c))
+            runOnUiThread { showUndoSwipe(r, c) }
+        }.start()
+        else {
+            Prefs.skip(this, c.key)
+            lastSaved = emptyList()
+            undoText.text = "Übersprungen"
+            (undoBar.getChildAt(1) as Button).apply {
+                visibility = View.VISIBLE
+                setOnClickListener {
+                    Prefs.unskip(this@MainActivity, c.key); undoBar.visibility = View.GONE
+                    swipeIndex = (swipeIndex - 1).coerceAtLeast(0); renderSwipe()
+                }
+            }
+            undoBar.visibility = View.VISIBLE
+            handler.removeCallbacksAndMessages("undo")
+            handler.postAtTime({ undoBar.visibility = View.GONE }, "undo", android.os.SystemClock.uptimeMillis() + 5_000L)
+        }
+    }
+
+    private fun showUndoSwipe(r: MediaCopier.Result, c: MediaCopier.Candidate) {
+        showUndo(r)
+        (undoBar.getChildAt(1) as Button).setOnClickListener {
+            val list = lastSaved; lastSaved = emptyList(); undoBar.visibility = View.GONE
+            Thread {
+                list.forEach { MediaCopier.undo(this, it) }
+                runOnUiThread {
+                    val idx = swipeList.indexOfFirst { it.key == c.key }
+                    if (idx >= 0) { swipeIndex = idx; renderSwipe() }
+                }
+            }.start()
+        }
+    }
+
+    private fun centerText(s: String) = TextView(this).apply {
+        text = s; textSize = 18f; gravity = Gravity.CENTER
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+    }
+
+    private fun loadLarge(c: MediaCopier.Candidate, img: ImageView, badge: TextView) {
+        val key = c.file.path
+        img.tag = key
+        val target = resources.displayMetrics.widthPixels
+        thumbPool.execute {
+            val bmp = try {
+                if (c.video) ThumbnailUtils.createVideoThumbnail(c.file, Size(target, target), null)
+                else decodeSampled(c.file.path, target)
+            } catch (e: Exception) { null }
+            val dur = if (c.video) duration(c) else 0L
+            img.post {
+                if (img.tag != key) return@post
+                img.setImageBitmap(bmp)
+                setBadge(badge, c, dur)
+            }
+        }
+    }
+
+    // ---------- Vorschau (lange drücken / antippen in C) ----------
     private fun preview(c: MediaCopier.Candidate) {
         val view: View = if (c.video) {
             VideoView(this).apply {
@@ -244,18 +502,16 @@ class MainActivity : Activity() {
                 setOnPreparedListener { start() }
             }
         } else {
-            ImageView(this).apply {
-                adjustViewBounds = true
-                setImageBitmap(decodeSampled(c.file.path, resources.displayMetrics.widthPixels))
-            }
+            ImageView(this).apply { adjustViewBounds = true; setImageBitmap(decodeSampled(c.file.path, resources.displayMetrics.widthPixels)) }
         }
         val frame = FrameLayout(this).apply { addView(view, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER)) }
         val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY)
-        val b = AlertDialog.Builder(this)
+        val b = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
             .setTitle("${c.group} · ${fmt.format(Date(c.time))}")
             .setView(frame)
             .setNegativeButton("Schließen", null)
-        if (!c.saved) b.setPositiveButton(if (c.key in selected) "Abwählen" else "Auswählen") { _, _ -> toggle(c) }
+        if (!c.saved && layoutMode != Prefs.LAYOUT_SWIPE)
+            b.setPositiveButton(if (c.key in selected) "Abwählen" else "Auswählen") { _, _ -> toggle(c) }
         b.show()
     }
 
@@ -267,7 +523,32 @@ class MainActivity : Activity() {
         return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })
     }
 
-    // ---------- Raster ----------
+    private fun duration(c: MediaCopier.Candidate): Long {
+        durations[c.file.path]?.let { return it }
+        val d = try {
+            MediaMetadataRetriever().run {
+                setDataSource(c.file.path)
+                val v = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                release(); v
+            }
+        } catch (e: Exception) { 0L }
+        durations[c.file.path] = d
+        return d
+    }
+
+    private fun badgeView() = TextView(this).apply {
+        textSize = 13f; setTextColor(Color.WHITE); setPadding(dp(6), dp(2), dp(6), dp(2))
+        background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.argb(150, 0, 0, 0)) }
+        layoutParams = FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(6), 0, 0, dp(6)) }
+    }
+
+    private fun setBadge(badge: TextView, c: MediaCopier.Candidate, dur: Long) {
+        if (!c.video) { badge.visibility = View.GONE; return }
+        badge.visibility = View.VISIBLE
+        badge.text = if (dur > 0) "▶ ${Ui.formatDuration(dur)}" else "▶"
+    }
+
+    // ---------- Raster-Adapter ----------
     private inner class GridAdapter : BaseAdapter() {
         override fun getCount() = rows.size
         override fun getItem(p: Int) = rows[p]
@@ -279,16 +560,16 @@ class MainActivity : Activity() {
             val item = rows[p]
             if (item is DayHeader) {
                 val v = (convert as? LinearLayout) ?: headerView()
-                (v.getChildAt(0) as TextView).text = item.label + "  ·  " + item.items.map { it.group }.distinct().joinToString(", ")
+                (v.getChildAt(0) as TextView).text = item.label
                 val btn = v.getChildAt(1) as Button
                 val open = item.items.filter { !it.saved }
                 btn.visibility = if (open.isEmpty()) View.GONE else View.VISIBLE
-                btn.text = if (open.isNotEmpty() && open.all { it.key in selected }) "Keine" else "Alle"
+                btn.text = if (open.isNotEmpty() && open.all { it.key in selected }) "Keine" else "Alle ✓"
                 btn.setOnClickListener { toggleDay(item) }
                 return v
             }
             @Suppress("UNCHECKED_CAST") val cells = item as List<MediaCopier.Candidate>
-            val row = (convert as? LinearLayout) ?: rowView()
+            val row = (convert as? LinearLayout)?.takeIf { it.childCount == cols } ?: rowView()
             for (i in 0 until cols) {
                 val cell = row.getChildAt(i) as FrameLayout
                 if (i >= cells.size) { cell.visibility = View.INVISIBLE; continue }
@@ -306,32 +587,26 @@ class MainActivity : Activity() {
             textSize = 16f; setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
         })
-        addView(Button(this@MainActivity).apply { textSize = 13f })
+        addView(Button(this@MainActivity).apply { textSize = 13f; isAllCaps = false })
     }
 
     private fun rowView(): LinearLayout {
-        val size = (resources.displayMetrics.widthPixels - dp(4) * (cols + 1)) / cols
+        val gap = if (cols == 2) dp(6) else dp(2)
+        val size = (resources.displayMetrics.widthPixels - gap * 2 * (cols + 1)) / cols
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(2), dp(2), dp(2), dp(2))
+            setPadding(gap, gap, gap, gap)
             repeat(cols) {
                 val cell = FrameLayout(this@MainActivity).apply {
-                    layoutParams = LinearLayout.LayoutParams(size, size).apply { setMargins(dp(2), 0, dp(2), 0) }
+                    layoutParams = LinearLayout.LayoutParams(size, size).apply { setMargins(gap, 0, gap, 0) }
                     setBackgroundColor(Color.argb(30, 128, 128, 128))
                 }
                 cell.addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP },
                     FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                // Auswahl-Rahmen/Abdunklung
                 cell.addView(View(this@MainActivity), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                // Häkchen oben rechts
-                cell.addView(TextView(this@MainActivity).apply {
-                    textSize = 20f; setPadding(dp(4), dp(2), dp(6), dp(2))
-                }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
-                // Video-Symbol unten links
-                cell.addView(TextView(this@MainActivity).apply {
-                    text = "▶"; textSize = 16f; setTextColor(Color.WHITE); setShadowLayer(4f, 0f, 0f, Color.BLACK)
-                    setPadding(dp(6), dp(2), dp(4), dp(4))
-                }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
+                cell.addView(TextView(this@MainActivity).apply { textSize = 22f; setPadding(dp(4), dp(2), dp(6), dp(2)) },
+                    FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
+                cell.addView(badgeView())
                 addView(cell)
             }
         }
@@ -341,29 +616,24 @@ class MainActivity : Activity() {
         val img = cell.getChildAt(0) as ImageView
         val overlay = cell.getChildAt(1)
         val mark = cell.getChildAt(2) as TextView
-        val videoIcon = cell.getChildAt(3) as TextView
-        val isSel = c.key in selected
-
-        videoIcon.visibility = if (c.video) View.VISIBLE else View.GONE
+        val badge = cell.getChildAt(3) as TextView
+        mark.setShadowLayer(4f, 0f, 0f, Color.BLACK)
         when {
-            c.saved -> {
-                overlay.setBackgroundColor(Color.argb(140, 0, 0, 0))
-                mark.text = "✔"; mark.setTextColor(Color.rgb(37, 211, 102)); mark.setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            c.saved -> {   // schon gespeichert: ausgegraut mit grünem Haken
+                overlay.setBackgroundColor(Color.argb(150, 0, 0, 0)); mark.text = "✔"; mark.setTextColor(Ui.GREEN)
             }
-            isSel -> {
-                overlay.setBackgroundColor(Color.argb(90, 37, 211, 102))
-                mark.text = "☑"; mark.setTextColor(Color.WHITE); mark.setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            c.key in selected -> {
+                overlay.setBackgroundColor(Color.argb(90, 37, 211, 102)); mark.text = "☑"; mark.setTextColor(Color.WHITE)
             }
-            else -> {
-                overlay.setBackgroundColor(Color.TRANSPARENT)
-                mark.text = "☐"; mark.setTextColor(Color.WHITE); mark.setShadowLayer(4f, 0f, 0f, Color.BLACK)
-            }
+            else -> { overlay.setBackgroundColor(Color.TRANSPARENT); mark.text = "☐"; mark.setTextColor(Color.WHITE) }
         }
         cell.setOnClickListener { toggle(c) }
         cell.setOnLongClickListener { preview(c); true }
+        cell.contentDescription = (if (c.video) "Video" else "Bild") + " aus ${c.group}" + if (c.saved) ", schon gespeichert" else ""
 
         val key = c.file.path
         img.tag = key
+        setBadge(badge, c, durations[key] ?: 0L)
         val cached = cache.get(key)
         if (cached != null) { img.setImageBitmap(cached); return }
         img.setImageDrawable(null)
@@ -373,29 +643,11 @@ class MainActivity : Activity() {
                 if (c.video) ThumbnailUtils.createVideoThumbnail(c.file, Size(px, px), null)
                 else ThumbnailUtils.createImageThumbnail(c.file, Size(px, px), null)
             } catch (e: Exception) { null }
-            if (bmp != null) {
-                cache.put(key, bmp)
-                img.post { if (img.tag == key) img.setImageBitmap(bmp) }
-            }
+            val dur = if (c.video) duration(c) else 0L
+            if (bmp != null) cache.put(key, bmp)
+            img.post { if (img.tag == key) { if (bmp != null) img.setImageBitmap(bmp); setBadge(badge, c, dur) } }
         }
     }
 
-    // ---------- Einrichtung ----------
-    private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
-
-    private fun setupProblem(): String? = when {
-        !notificationAccessGranted() -> "Benachrichtigungszugriff fehlt."
-        !MediaCopier.hasStorageAccess(this) -> "Dateizugriff fehlt."
-        Prefs.groups(this).isEmpty() -> "Noch keine Gruppe eingetragen."
-        Prefs.groups(this).any { Prefs.lastEventTime(this, it) == 0L } -> "Für eine Gruppe wurde noch keine Nachricht erkannt."
-        else -> null
-    }
-
-    private fun notificationAccessGranted(): Boolean {
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
-        val me = ComponentName(this, WaNotificationListener::class.java)
-        return flat.split(':').mapNotNull { ComponentName.unflattenFromString(it) }.any { it == me }
-    }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = Ui.dp(this, v)
 }

@@ -12,6 +12,7 @@ data class GroupEvent(val group: String, val time: Long)
 data class HistoryEntry(
     val time: Long, val group: String, val name: String, val uri: String,
     val video: Boolean, val undone: Boolean,
+    val fileKey: String = "", val hash: String = "",
 )
 
 /** Einstellungen, erkannte Gruppen-Nachrichten, Verlauf und schon kopierte Dateien. */
@@ -110,7 +111,7 @@ object Prefs {
         return (0 until a.length()).map {
             val o = a.getJSONObject(it)
             HistoryEntry(o.getLong("t"), o.getString("g"), o.getString("n"), o.getString("u"),
-                o.optBoolean("v"), o.optBoolean("x"))
+                o.optBoolean("v"), o.optBoolean("x"), o.optString("k"), o.optString("h"))
         }
     }
 
@@ -119,7 +120,7 @@ object Prefs {
         val a = JSONArray()
         list.take(300).forEach {
             a.put(JSONObject().put("t", it.time).put("g", it.group).put("n", it.name).put("u", it.uri)
-                .put("v", it.video).put("x", it.undone))
+                .put("v", it.video).put("x", it.undone).put("k", it.fileKey).put("h", it.hash))
         }
         sp(c).edit().putString("history", a.toString()).apply()
     }
@@ -130,6 +131,35 @@ object Prefs {
     @Synchronized
     fun markUndone(c: Context, uri: String) =
         saveHistory(c, history(c).map { if (it.uri == uri) it.copy(undone = true) else it })
+
+    /** Nach "Rückgängig": Datei gilt wieder als neu und kann erneut ausgewählt werden. */
+    @Synchronized
+    fun unmarkFile(c: Context, key: String, hash: String) {
+        val e = sp(c).edit()
+        if (key.isNotEmpty()) e.putStringSet("copied_files", HashSet(sp(c).getStringSet("copied_files", emptySet())!!).apply { remove(key) })
+        if (hash.isNotEmpty()) e.putStringSet("hashes", HashSet(sp(c).getStringSet("hashes", emptySet())!!).apply { remove(hash) })
+        e.apply()
+    }
+
+    // ---- Ansicht, Einrichtung, übersprungene (Wisch-Ansicht) ----
+    const val LAYOUT_CLEAN = "klar"
+    const val LAYOUT_DAYS = "tage"
+    const val LAYOUT_SWIPE = "wischen"
+    fun layout(c: Context): String = sp(c).getString("layout", LAYOUT_DAYS) ?: LAYOUT_DAYS
+    fun setLayout(c: Context, v: String) = sp(c).edit().putString("layout", v).apply()
+
+    fun setupDone(c: Context) = bool(c, "setup_done", false)
+    fun setSetupDone(c: Context, v: Boolean) = setBool(c, "setup_done", v)
+
+    @Synchronized
+    fun isSkipped(c: Context, key: String) = sp(c).getStringSet("skipped", emptySet())!!.contains(key)
+    @Synchronized
+    fun skip(c: Context, key: String) =
+        sp(c).edit().putStringSet("skipped", HashSet(sp(c).getStringSet("skipped", emptySet())!!).apply { add(key) }).apply()
+    @Synchronized
+    fun unskip(c: Context, key: String) =
+        sp(c).edit().putStringSet("skipped", HashSet(sp(c).getStringSet("skipped", emptySet())!!).apply { remove(key) }).apply()
+    fun clearSkipped(c: Context) = sp(c).edit().remove("skipped").apply()
 
     fun copiedCount(c: Context): Int = history(c).count { !it.undone }
 }

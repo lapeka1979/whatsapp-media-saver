@@ -41,6 +41,22 @@ class SettingsActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
 
         title = "Einstellungen"
+        root.addView(title("Ansicht"))
+        val layouts = listOf(
+            Prefs.LAYOUT_CLEAN to "Klar & ruhig: großes Raster, großer Speichern-Knopf",
+            Prefs.LAYOUT_DAYS to "Nach Tagen: Gruppen oben zum Umschalten, Tage mit „Alle ✓“",
+            Prefs.LAYOUT_SWIPE to "Wischen: ein Bild groß, rechts = speichern, links = überspringen",
+        )
+        val radios = android.widget.RadioGroup(this)
+        layouts.forEachIndexed { i, (key, label) ->
+            radios.addView(android.widget.RadioButton(this).apply {
+                id = 1000 + i; text = label; textSize = 15f; isChecked = Prefs.layout(this@SettingsActivity) == key
+                setPadding(0, dp(6), 0, dp(6))
+            })
+        }
+        radios.setOnCheckedChangeListener { _, id -> Prefs.setLayout(this, layouts[id - 1000].first) }
+        root.addView(radios)
+
         root.addView(title("Status"))
         statusBox = vbox(); root.addView(statusBox)
 
@@ -80,6 +96,13 @@ class SettingsActivity : Activity() {
         sizeRow.addView(text(" KB ignorieren (Sticker)"))
         root.addView(sizeRow)
 
+        root.addView(button("Übersprungene (Wisch-Ansicht) wieder anzeigen") {
+            Prefs.clearSkipped(this); Toast.makeText(this, "Erledigt", Toast.LENGTH_SHORT).show()
+        })
+        root.addView(button("Einrichtungs-Assistent erneut starten") {
+            startActivity(Intent(this, SetupActivity::class.java))
+        })
+
         root.addView(title("Verlauf"))
         historyBox = vbox(); root.addView(historyBox)
 
@@ -116,7 +139,7 @@ class SettingsActivity : Activity() {
         else {
             statusBox.addView(text("❌ Benachrichtigungszugriff fehlt. Ohne ihn weiß die App nicht, welche Medien aus welcher Gruppe kommen."))
             statusBox.addView(button("Benachrichtigungszugriff erteilen") {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                Setup.openNotificationAccess(this)
             })
             statusBox.addView(small("Schalter grau? Einstellungen › Apps › WA Gruppen-Saver › ⋮ › „Eingeschränkte Einstellungen zulassen“."))
         }

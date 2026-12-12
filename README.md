@@ -17,6 +17,12 @@ pro Gruppe in ein eigenes Album („WhatsApp <Gruppenname>“), auch wenn bei de
 4. Kopiert wird Byte für Byte, also ohne Qualitätsverlust. Als Dokument gesendete Bilder/Videos (unkomprimierte
    Originale) werden auf Wunsch ebenfalls gespeichert.
 
+Drei Ansichten, wählbar in den Einstellungen: **Klar & ruhig** (großes Raster), **Nach Tagen** (Gruppen-Chips,
+Tage mit „Alle ✓“) und **Wischen** (ein Bild groß, rechts = speichern, links = überspringen).
+Beim ersten Start führt ein Assistent in 3 Schritten durch die Einrichtung; oben zeigt eine Ampel, ob alles passt,
+mit „Beheben“-Knopf direkt zur richtigen Systemeinstellung. Nach dem Speichern erscheint unten „Rückgängig“.
+Dunkelmodus und große Systemschrift werden automatisch übernommen.
+
 Weitere Funktionen: Verlauf mit „Rückgängig“, Filter (Bilder, Videos, GIFs, Mindestgröße gegen Sticker),
 doppelte Dateien werden am Inhalt erkannt und übersprungen, Status-Check mit Warnungen.
 
