@@ -2,70 +2,134 @@ package de.oli.wagruppe
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
-/** Einstellungen, Protokoll und die Liste schon kopierter Dateien. */
+/** Ein Treffer: eine Nachricht aus einer der Gruppen kam zu Zeitpunkt [time] an. */
+data class GroupEvent(val group: String, val time: Long)
+
+/** Eine kopierte Datei (für Verlauf und Rückgängig). */
+data class HistoryEntry(
+    val time: Long, val group: String, val name: String, val uri: String,
+    val video: Boolean, val undone: Boolean,
+)
+
+/** Einstellungen, erkannte Gruppen-Nachrichten, Verlauf und schon kopierte Dateien. */
 object Prefs {
     private const val NAME = "settings"
-    private const val KEY_GROUP = "group_name"
-    private const val KEY_ENABLED = "enabled"
-    private const val KEY_PRIVATE = "copy_private_folders"
-    private const val KEY_WINDOW = "window_seconds"
-    private const val KEY_LOG = "log"
-    private const val KEY_SEEN = "seen_chats"
-    private const val KEY_COPIED = "copied_files"
 
     private fun sp(c: Context): SharedPreferences = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun groupName(c: Context): String = sp(c).getString(KEY_GROUP, "") ?: ""
-    fun setGroupName(c: Context, v: String) = sp(c).edit().putString(KEY_GROUP, v.trim()).apply()
+    // ---- Gruppen ----
+    fun groups(c: Context): List<String> {
+        val raw = sp(c).getString("groups", null)
+        if (raw == null) {
+            // Übernahme aus Version 1
+            val old = sp(c).getString("group_name", "") ?: ""
+            return if (old.isBlank()) emptyList() else listOf(old)
+        }
+        val a = JSONArray(raw)
+        return (0 until a.length()).map { a.getString(it) }.filter { it.isNotBlank() }
+    }
 
-    fun enabled(c: Context): Boolean = sp(c).getBoolean(KEY_ENABLED, true)
-    fun setEnabled(c: Context, v: Boolean) = sp(c).edit().putBoolean(KEY_ENABLED, v).apply()
+    fun setGroups(c: Context, list: List<String>) {
+        val clean = list.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        sp(c).edit().putString("groups", JSONArray(clean).toString()).apply()
+    }
 
-    fun copyPrivate(c: Context): Boolean = sp(c).getBoolean(KEY_PRIVATE, false)
-    fun setCopyPrivate(c: Context, v: Boolean) = sp(c).edit().putBoolean(KEY_PRIVATE, v).apply()
+    // ---- Optionen ----
+    private fun bool(c: Context, k: String, d: Boolean) = sp(c).getBoolean(k, d)
+    private fun setBool(c: Context, k: String, v: Boolean) = sp(c).edit().putBoolean(k, v).apply()
+
+    fun autoSave(c: Context) = bool(c, "auto_save", false)
+    fun setAutoSave(c: Context, v: Boolean) = setBool(c, "auto_save", v)
+    fun copyImages(c: Context) = bool(c, "copy_images", true)
+    fun setCopyImages(c: Context, v: Boolean) = setBool(c, "copy_images", v)
+    fun copyVideos(c: Context) = bool(c, "copy_videos", true)
+    fun setCopyVideos(c: Context, v: Boolean) = setBool(c, "copy_videos", v)
+    fun copyGifs(c: Context) = bool(c, "copy_gifs", false)
+    fun setCopyGifs(c: Context, v: Boolean) = setBool(c, "copy_gifs", v)
+    fun copyDocuments(c: Context) = bool(c, "copy_documents", true)
+    fun setCopyDocuments(c: Context, v: Boolean) = setBool(c, "copy_documents", v)
+    fun copyPrivate(c: Context) = bool(c, "copy_private_folders", false)
+    fun setCopyPrivate(c: Context, v: Boolean) = setBool(c, "copy_private_folders", v)
+
+    /** Kleinere Dateien werden ignoriert (Sticker, Mini-Vorschaubilder). */
+    fun minSizeKb(c: Context): Int = sp(c).getInt("min_size_kb", 30)
+    fun setMinSizeKb(c: Context, v: Int) = sp(c).edit().putInt("min_size_kb", v.coerceIn(0, 10_000)).apply()
 
     /** Wie lange nach einer Gruppen-Nachricht neue Dateien dieser Gruppe zugeordnet werden. */
-    fun windowSeconds(c: Context): Int = sp(c).getInt(KEY_WINDOW, 120)
-    fun setWindowSeconds(c: Context, v: Int) = sp(c).edit().putInt(KEY_WINDOW, v.coerceIn(15, 900)).apply()
+    fun windowSeconds(c: Context): Int = sp(c).getInt("window_seconds", 120)
 
-    // ---- schon kopierte Dateien (Pfad|Größe) ----
+    // ---- erkannte Nachrichten (schreibt der Benachrichtigungs-Dienst, sonst nichts) ----
     @Synchronized
-    fun isCopied(c: Context, key: String): Boolean =
-        sp(c).getStringSet(KEY_COPIED, emptySet())!!.contains(key)
+    fun addEvent(c: Context, group: String, time: Long) {
+        val keepFrom = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
+        val list = events(c).filter { it.time >= keepFrom }.toMutableList()
+        // Nachrichten derselben Gruppe kurz hintereinander zusammenfassen
+        val last = list.lastOrNull { it.group == group }
+        if (last != null && time - last.time < 15_000L) return
+        list.add(GroupEvent(group, time))
+        val a = JSONArray()
+        list.takeLast(2000).forEach { a.put(JSONObject().put("g", it.group).put("t", it.time)) }
+        sp(c).edit().putString("events", a.toString()).putLong("last_event_" + group.lowercase(), time).apply()
+    }
+
+    fun events(c: Context): List<GroupEvent> {
+        val a = JSONArray(sp(c).getString("events", "[]"))
+        return (0 until a.length()).map { val o = a.getJSONObject(it); GroupEvent(o.getString("g"), o.getLong("t")) }
+    }
+
+    fun lastEventTime(c: Context, group: String): Long = sp(c).getLong("last_event_" + group.lowercase(), 0L)
+
+    fun lastListenerTime(c: Context): Long = sp(c).getLong("listener_connected", 0L)
+    fun setListenerConnected(c: Context) = sp(c).edit().putLong("listener_connected", System.currentTimeMillis()).apply()
+
+    fun lastRun(c: Context): Long = sp(c).getLong("last_run", 0L)
+    fun setLastRun(c: Context, t: Long) = sp(c).edit().putLong("last_run", t).apply()
+
+    // ---- schon kopierte Dateien ----
+    @Synchronized
+    fun isSeenFile(c: Context, key: String) = sp(c).getStringSet("copied_files", emptySet())!!.contains(key)
 
     @Synchronized
-    fun markCopied(c: Context, key: String) {
-        val set = HashSet(sp(c).getStringSet(KEY_COPIED, emptySet())!!)
-        set.add(key)
-        sp(c).edit().putStringSet(KEY_COPIED, set).apply()
+    fun hasHash(c: Context, h: String) = sp(c).getStringSet("hashes", emptySet())!!.contains(h)
+
+    @Synchronized
+    fun markFile(c: Context, key: String, hash: String?) {
+        val files = HashSet(sp(c).getStringSet("copied_files", emptySet())!!).apply { add(key) }
+        val e = sp(c).edit().putStringSet("copied_files", files)
+        if (hash != null) e.putStringSet("hashes", HashSet(sp(c).getStringSet("hashes", emptySet())!!).apply { add(hash) })
+        e.apply()
+    }
+
+    // ---- Verlauf ----
+    @Synchronized
+    fun history(c: Context): List<HistoryEntry> {
+        val a = JSONArray(sp(c).getString("history", "[]"))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            HistoryEntry(o.getLong("t"), o.getString("g"), o.getString("n"), o.getString("u"),
+                o.optBoolean("v"), o.optBoolean("x"))
+        }
     }
 
     @Synchronized
-    fun copiedCount(c: Context): Int = sp(c).getStringSet(KEY_COPIED, emptySet())!!.size
-
-    // ---- Protokoll ----
-    @Synchronized
-    fun log(c: Context, msg: String) {
-        val time = SimpleDateFormat("dd.MM. HH:mm:ss", Locale.GERMANY).format(Date())
-        val lines = (sp(c).getString(KEY_LOG, "") ?: "").split('\n').filter { it.isNotBlank() }
-        val newLines = (listOf("$time  $msg") + lines).take(60)
-        sp(c).edit().putString(KEY_LOG, newLines.joinToString("\n")).apply()
+    private fun saveHistory(c: Context, list: List<HistoryEntry>) {
+        val a = JSONArray()
+        list.take(300).forEach {
+            a.put(JSONObject().put("t", it.time).put("g", it.group).put("n", it.name).put("u", it.uri)
+                .put("v", it.video).put("x", it.undone))
+        }
+        sp(c).edit().putString("history", a.toString()).apply()
     }
 
-    fun logText(c: Context): String = sp(c).getString(KEY_LOG, "") ?: ""
-
-    // ---- zuletzt gesehene WhatsApp-Chatnamen (hilft, den Gruppennamen exakt zu finden) ----
     @Synchronized
-    fun addSeenChat(c: Context, name: String) {
-        if (name.isBlank()) return
-        val list = (sp(c).getString(KEY_SEEN, "") ?: "").split('\n').filter { it.isNotBlank() && it != name }
-        sp(c).edit().putString(KEY_SEEN, (listOf(name) + list).take(8).joinToString("\n")).apply()
-    }
+    fun addHistory(c: Context, e: HistoryEntry) = saveHistory(c, listOf(e) + history(c))
 
-    fun seenChats(c: Context): List<String> =
-        (sp(c).getString(KEY_SEEN, "") ?: "").split('\n').filter { it.isNotBlank() }
+    @Synchronized
+    fun markUndone(c: Context, uri: String) =
+        saveHistory(c, history(c).map { if (it.uri == uri) it.copy(undone = true) else it })
+
+    fun copiedCount(c: Context): Int = history(c).count { !it.undone }
 }

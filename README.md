@@ -1,22 +1,27 @@
 # WA Gruppen-Saver
 
-Kleine Android-App, die Bilder und Videos aus **einer** WhatsApp-Gruppe automatisch in die Galerie kopiert
-(Album „WhatsApp Gruppe“), auch wenn bei dieser Gruppe die Medien-Sichtbarkeit ausgeschaltet ist.
+Kleine Android-App, die Bilder und Videos aus einer oder mehreren WhatsApp-Gruppen in die Galerie kopiert,
+pro Gruppe in ein eigenes Album („WhatsApp <Gruppenname>“), auch wenn bei der Gruppe die Medien-Sichtbarkeit aus ist.
 
 ## So funktioniert es
 
-1. WhatsApp lädt Medien wie gewohnt herunter und legt sie in seinem eigenen Ordner ab
-   (`Android/media/com.whatsapp/WhatsApp/Media/…`). Dieser Ordner ist für die Galerie versteckt und
-   trennt die Dateien **nicht** nach Chats.
-2. Die App liest die WhatsApp-Benachrichtigungen mit. Kommt eine Nachricht aus der eingestellten Gruppe,
-   schaut sie in den nächsten 2 Minuten nach neu heruntergeladenen Bildern/Videos und kopiert diese in die Galerie.
-3. Optional: Alles aus den „Private“-Ordnern kopieren. Dort legt WhatsApp Medien von Chats mit
-   ausgeschalteter Medien-Sichtbarkeit ab. Das ist genau die eine Gruppe, wenn sie der einzige Chat mit dieser
-   Einstellung ist, und erfasst dann auch Medien, die man später von Hand antippt.
+1. WhatsApp lädt Medien wie gewohnt herunter und legt sie in seinem eigenen, für die Galerie versteckten Ordner ab
+   (`Android/media/com.whatsapp/WhatsApp/Media/…`). Dieser Ordner trennt die Dateien **nicht** nach Chats.
+2. Ein winziger Benachrichtigungs-Dienst merkt sich nur „Nachricht aus Gruppe X um Uhrzeit Y“. Er kopiert nichts,
+   läuft nicht dauerhaft (Android weckt ihn nur kurz, wenn eine Benachrichtigung erscheint) und hat kein Internet.
+3. **Erst wenn du die App öffnest**, sucht sie die Dateien, die bis zu 2 Minuten nach einer Gruppen-Nachricht
+   gespeichert wurden, und zeigt sie als Raster nach Tagen sortiert. Antippen wählt aus (oder „Alle“ pro Tag bzw.
+   „Alle auswählen“), lange drücken zeigt das Bild/Video groß. „X speichern“ kopiert die Auswahl ins Album der
+   jeweiligen Gruppe und zeigt eine Zusammenfassung. Schon gespeicherte sind mit ✔ markiert.
+   In den Einstellungen lässt sich stattdessen „automatisch alles Neue speichern“ einschalten.
+4. Kopiert wird Byte für Byte, also ohne Qualitätsverlust. Als Dokument gesendete Bilder/Videos (unkomprimierte
+   Originale) werden auf Wunsch ebenfalls gespeichert.
+
+Weitere Funktionen: Verlauf mit „Rückgängig“, Filter (Bilder, Videos, GIFs, Mindestgröße gegen Sticker),
+doppelte Dateien werden am Inhalt erkannt und übersprungen, Status-Check mit Warnungen.
 
 Die App entschlüsselt nichts und umgeht nichts: sie kopiert nur Dateien, die WhatsApp schon als normale Datei
-gespeichert hat. „Einmal ansehen“-Medien werden von WhatsApp nicht so abgelegt und werden daher nicht erfasst.
-Die App hat keine Internet-Berechtigung, es verlässt also nichts das Handy.
+gespeichert hat. „Einmal ansehen“-Medien werden nicht erfasst.
 
 ## Installation (ohne Programmierkenntnisse)
 
@@ -29,8 +34,8 @@ Die App hat keine Internet-Berechtigung, es verlässt also nichts das Handy.
    - Ist der Schalter grau oder kommt „Eingeschränkte Einstellung“ (Android 13 und neuer):
      Einstellungen › Apps › WA Gruppen-Saver › oben rechts **⋮ › Eingeschränkte Einstellungen zulassen**,
      danach nochmal versuchen.
-5. Den Gruppennamen genau so eintragen, wie er in WhatsApp steht, und **Speichern**.
-   Unter dem Feld zeigt die App die zuletzt gesehenen Chat-Namen an, damit man die Schreibweise abgleichen kann.
+5. Den Gruppennamen genau so eintragen, wie er in WhatsApp steht, und **Gruppe hinzufügen**.
+   Der Status zeigt, ob schon eine Nachricht aus der Gruppe erkannt wurde; so merkt man Tippfehler.
 
 ## Wichtig zu wissen
 
@@ -40,9 +45,10 @@ Die App hat keine Internet-Berechtigung, es verlässt also nichts das Handy.
   Medien gibt es noch nicht als Datei. Hat die Gruppe den **erweiterten Chat-Datenschutz** an, lädt WhatsApp nichts
   automatisch; dann hilft nur Antippen in WhatsApp plus die „Private“-Option (oder „Private-Ordner jetzt kopieren“).
   Der erweiterte Chat-Datenschutz ist ein Wunsch der Gruppe, Medien nicht automatisch zu speichern; bitte respektieren.
+- Die beste Qualität bestimmt der Absender: WhatsApp komprimiert beim Senden, außer bei „HD“ oder Versand als Dokument.
 - Kommen genau in denselben 2 Minuten Medien aus einem anderen Chat, kann eine fremde Datei mitkopiert werden.
-- Manche Hersteller (Xiaomi, Huawei, Samsung mit Energiesparen) beenden Hintergrund-Apps. Falls nichts mehr ankommt:
-  Akku-Optimierung für die App ausschalten.
+- Medien, die erst lange nach der Nachricht heruntergeladen werden (Antippen Stunden später), kann die App keiner
+  Gruppe zuordnen. Dafür gibt es die „Private“-Option.
 
 ## Bauen
 
