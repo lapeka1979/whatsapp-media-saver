@@ -107,6 +107,14 @@ object Prefs {
     fun isSeenFile(c: Context, key: String) = sp(c).getStringSet("copied_files", emptySet())!!.contains(key)
 
     @Synchronized
+    fun hashes(c: Context): Set<String> = HashSet(sp(c).getStringSet("hashes", emptySet())!!)
+
+    fun hideDuplicates(c: Context) = bool(c, "hide_duplicates", true)
+    fun setHideDuplicates(c: Context, v: Boolean) = setBool(c, "hide_duplicates", v)
+    fun markSimilar(c: Context) = bool(c, "mark_similar", true)
+    fun setMarkSimilar(c: Context, v: Boolean) = setBool(c, "mark_similar", v)
+
+    @Synchronized
     fun hasHash(c: Context, h: String) = sp(c).getStringSet("hashes", emptySet())!!.contains(h)
 
     @Synchronized

@@ -24,7 +24,7 @@ mit „Beheben“-Knopf direkt zur richtigen Systemeinstellung. Nach dem Speiche
 Dunkelmodus und große Systemschrift werden automatisch übernommen.
 
 Weitere Funktionen: Verlauf mit „Rückgängig“, Filter (Bilder, Videos, GIFs, Mindestgröße gegen Sticker),
-doppelte Dateien werden am Inhalt erkannt und übersprungen, Status-Check mit Warnungen.
+doppelte Dateien werden am Inhalt erkannt (auch mit anderem Namen, weitergeleitet oder schon in der Galerie) und ausgeblendet, ähnliche Bilder (neu komprimiert) werden markiert, Status-Check mit Warnungen.
 
 Die App entschlüsselt nichts und umgeht nichts: sie kopiert nur Dateien, die WhatsApp schon als normale Datei
 gespeichert hat. „Einmal ansehen“-Medien werden nicht erfasst.

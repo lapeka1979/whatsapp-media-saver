@@ -285,7 +285,13 @@ class MainActivity : Activity() {
     }
 
     // ---------- Raster (A und B) ----------
-    private fun visible() = candidates.filter { groupFilter == null || it.group == groupFilter }
+    private fun visible(): List<MediaCopier.Candidate> {
+        val hide = Prefs.hideDuplicates(this)
+        return candidates.filter { (groupFilter == null || it.group == groupFilter) && !(hide && it.duplicate) }
+    }
+
+    private fun hiddenDuplicates() =
+        if (Prefs.hideDuplicates(this)) candidates.count { (groupFilter == null || it.group == groupFilter) && it.duplicate } else 0
 
     private fun buildChips() {
         val box = chipsBox ?: return
@@ -364,7 +370,8 @@ class MainActivity : Activity() {
             busy -> "Suche Bilder und Videos…"
             vis.isEmpty() && catchUpSince > 0 -> "In diesem Zeitraum nichts gefunden."
             vis.isEmpty() -> "Noch nichts gefunden. Neue Bilder aus deinen Gruppen erscheinen hier, sobald eine Nachricht kommt. Bilder von vorher: „Ältere nachholen“."
-            else -> "$open neu · ${vis.size - open} schon gespeichert"
+            else -> "$open neu · ${vis.size - open} schon gespeichert" +
+                hiddenDuplicates().let { if (it > 0) " · $it doppelte ausgeblendet" else "" }
         }
         val emptyState = vis.isEmpty() && !busy
         selectAllButton?.visibility = if (open > 0 || emptyState) View.VISIBLE else View.GONE
@@ -434,7 +441,8 @@ class MainActivity : Activity() {
         val c = swipeList[swipeIndex]
         val fmt = SimpleDateFormat("EEE dd.MM. HH:mm", Locale.GERMANY)
         col.addView(TextView(this).apply {
-            text = "${swipeIndex + 1} / ${swipeList.size}   ·   ${c.group}   ·   ${fmt.format(Date(c.time))}"
+            text = "${swipeIndex + 1} / ${swipeList.size}   ·   ${c.group}   ·   ${fmt.format(Date(c.time))}" +
+                if (c.similar) "\n⚠️ Sieht einem anderen Bild sehr ähnlich" else ""
             textSize = 15f; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8))
         })
 
@@ -577,7 +585,11 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this).apply { addView(view, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER)) }
         val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY)
         val b = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
-            .setTitle("${c.group} · ${fmt.format(Date(c.time))}")
+            .setTitle("${c.group} · ${fmt.format(Date(c.time))}" + when {
+                c.duplicate -> " · doppelt"
+                c.similar -> " · ähnlich wie ein anderes Bild"
+                else -> ""
+            })
             .setView(frame)
             .setNegativeButton("Schließen", null)
         if (!c.saved && layoutMode != Prefs.LAYOUT_SWIPE)
@@ -677,6 +689,10 @@ class MainActivity : Activity() {
                 cell.addView(TextView(this@MainActivity).apply { textSize = 22f; setPadding(dp(4), dp(2), dp(6), dp(2)) },
                     FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
                 cell.addView(badgeView())
+                // Hinweis oben links: „Doppelt“ / „Ähnlich“
+                cell.addView(TextView(this@MainActivity).apply {
+                    textSize = 12f; setTextColor(Color.WHITE); setPadding(dp(6), dp(2), dp(6), dp(2))
+                }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(dp(4), dp(4), 0, 0) })
                 addView(cell)
             }
         }
@@ -687,8 +703,19 @@ class MainActivity : Activity() {
         val overlay = cell.getChildAt(1)
         val mark = cell.getChildAt(2) as TextView
         val badge = cell.getChildAt(3) as TextView
+        val label = cell.getChildAt(4) as TextView
+        when {
+            c.duplicate -> { label.visibility = View.VISIBLE; label.text = "Doppelt"
+                label.background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.argb(200, 90, 90, 90)) } }
+            c.similar -> { label.visibility = View.VISIBLE; label.text = "Ähnlich"
+                label.background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.argb(220, 230, 150, 0)) } }
+            else -> label.visibility = View.GONE
+        }
         mark.setShadowLayer(4f, 0f, 0f, Color.BLACK)
         when {
+            c.duplicate -> {   // doppelt: ausgegraut, nicht auswählbar
+                overlay.setBackgroundColor(Color.argb(150, 0, 0, 0)); mark.text = "⧉"; mark.setTextColor(Color.LTGRAY)
+            }
             c.saved -> {   // schon gespeichert: ausgegraut mit grünem Haken
                 overlay.setBackgroundColor(Color.argb(150, 0, 0, 0)); mark.text = "✔"; mark.setTextColor(Ui.GREEN)
             }
@@ -699,7 +726,8 @@ class MainActivity : Activity() {
         }
         cell.setOnClickListener { toggle(c) }
         cell.setOnLongClickListener { preview(c); true }
-        cell.contentDescription = (if (c.video) "Video" else "Bild") + " aus ${c.group}" + if (c.saved) ", schon gespeichert" else ""
+        cell.contentDescription = (if (c.video) "Video" else "Bild") + " aus ${c.group}" + when {
+            c.duplicate -> ", doppelt"; c.saved -> ", schon gespeichert"; c.similar -> ", ähnlich wie ein anderes Bild"; else -> "" }
 
         val key = c.file.path
         img.tag = key

@@ -77,6 +77,12 @@ class SettingsActivity : Activity() {
         root.addView(check("Beim Öffnen automatisch alles Neue speichern (statt selbst auswählen)", Prefs.autoSave(this)) {
             Prefs.setAutoSave(this, it)
         })
+        root.addView(check("Doppelte automatisch ausblenden (gleicher Inhalt, auch mit anderem Namen oder schon in der Galerie)", Prefs.hideDuplicates(this)) {
+            Prefs.setHideDuplicates(this, it)
+        })
+        root.addView(check("Ähnliche Bilder markieren (z. B. dasselbe Foto neu komprimiert)", Prefs.markSimilar(this)) {
+            Prefs.setMarkSimilar(this, it)
+        })
         root.addView(check("Bilder", Prefs.copyImages(this)) { Prefs.setCopyImages(this, it) })
         root.addView(check("Videos", Prefs.copyVideos(this)) { Prefs.setCopyVideos(this, it) })
         root.addView(check("GIFs", Prefs.copyGifs(this)) { Prefs.setCopyGifs(this, it) })

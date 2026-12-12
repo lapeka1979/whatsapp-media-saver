@@ -97,9 +97,15 @@ object MediaCopier {
     }
 
     /** Ein gefundenes Bild/Video einer Gruppe, das in der App zur Auswahl angezeigt wird. */
-    class Candidate(val file: File, val group: String, val video: Boolean, val saved: Boolean) {
-        val time get() = file.lastModified()
-        val key get() = file.absolutePath + "|" + file.length()
+    class Candidate(val file: File, val group: String, val video: Boolean, alreadySaved: Boolean) {
+        val time = file.lastModified()
+        val key = file.absolutePath + "|" + file.length()
+        /** NEW = auswählbar; SAVED = schon gespeichert; DUP_* = doppelt (nicht nochmal speichern) */
+        var state = if (alreadySaved) Dedup.State.SAVED else Dedup.State.NEW
+        /** sieht einem anderen Bild sehr ähnlich (z. B. neu komprimiert) – nur Hinweis */
+        var similar = false
+        val saved get() = state != Dedup.State.NEW
+        val duplicate get() = state == Dedup.State.DUP_LIST || state == Dedup.State.DUP_SAVED
     }
 
     /**
@@ -133,6 +139,7 @@ object MediaCopier {
         }
         Prefs.setLastRun(c, System.currentTimeMillis())
         Diag.log(c, "Suche: ${events.size} Gruppen-Nachrichten, ${files.size} Dateien geprüft, ${out.size} zugeordnet, Ordner: ${mediaRoots().size}")
+        markDuplicates(c, out)
         return out.sortedByDescending { it.time }
     }
 
@@ -143,10 +150,12 @@ object MediaCopier {
     fun findRecent(c: Context, sinceMs: Long, targetGroup: String): List<Candidate> {
         val files = ArrayList<Found>()
         mediaRoots().forEach { walk(it, false, files, sinceMs) }
-        return files.filter { it.file.lastModified() >= sinceMs && wanted(c, it) }.map {
+        val out = files.filter { it.file.lastModified() >= sinceMs && wanted(c, it) }.map {
             val video = it.kind == Kind.VIDEO || it.file.name.endsWith(".mp4", true)
             Candidate(it.file, targetGroup, video, Prefs.isSeenFile(c, it.file.absolutePath + "|" + it.file.length()))
-        }.sortedByDescending { it.time }
+        }
+        markDuplicates(c, out)
+        return out.sortedByDescending { it.time }
     }
 
     /** Speichert die ausgewählten Dateien, jeweils ins Album ihrer Gruppe. */
@@ -189,25 +198,164 @@ object MediaCopier {
         }
     }
 
-    /** Inhalts-Fingerabdruck: gleiche Datei (z. B. weitergeleitet) wird nicht doppelt gespeichert. */
-    private fun fingerprint(f: File): String {
+    /**
+     * Inhalts-Fingerabdruck aus Größe + ersten und letzten 256 KB (schnell auch bei großen Videos).
+     * Gleiche Datei unter anderem Namen (weitergeleitet, „-1“, Gesendet-Ordner) ergibt denselben Wert.
+     */
+    fun fingerprint(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         val len = f.length()
         md.update(len.toString().toByteArray())
         RandomAccessFile(f, "r").use { raf ->
-            val buf = ByteArray(1 shl 20)
-            val head = raf.read(buf, 0, minOf(buf.size.toLong(), len).toInt())
-            if (head > 0) md.update(buf, 0, head)
-            if (len > buf.size * 2L) {
-                raf.seek(len - buf.size)
-                val tail = raf.read(buf)
-                if (tail > 0) md.update(buf, 0, tail)
-            } else if (len > buf.size) {
-                val rest = raf.read(buf)
-                if (rest > 0) md.update(buf, 0, rest)
+            val chunk = 256 * 1024
+            val buf = ByteArray(chunk)
+            fun readAt(pos: Long, n: Int) {
+                raf.seek(pos)
+                var off = 0
+                while (off < n) { val r = raf.read(buf, off, n - off); if (r <= 0) break; off += r }
+                md.update(buf, 0, off)
+            }
+            if (len <= 2L * chunk) {
+                readAt(0, minOf(len, chunk.toLong()).toInt())
+                if (len > chunk) readAt(chunk.toLong(), (len - chunk).toInt())
+            } else {
+                readAt(0, chunk); readAt(len - chunk, chunk)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return "2:" + md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    // ---------- Doppelte erkennen ----------
+
+    /** Fingerabdrücke und Bild-Hashes zwischenspeichern, damit sie nur einmal berechnet werden. */
+    private object FpCache {
+        private var map: HashMap<String, Pair<String?, Long?>>? = null
+        private var dirty = false
+        private fun file(c: Context) = c.getFileStreamPath("fp.cache")
+
+        @Synchronized fun load(c: Context): HashMap<String, Pair<String?, Long?>> {
+            map?.let { return it }
+            val m = HashMap<String, Pair<String?, Long?>>()
+            try {
+                val f = file(c)
+                if (f.exists()) f.forEachLine { line ->
+                    val p = line.split('\t')
+                    if (p.size == 3) m[p[0]] = Pair(p[1].ifEmpty { null }, p[2].toLongOrNull())
+                }
+            } catch (_: Exception) { }
+            map = m
+            return m
+        }
+
+        @Synchronized fun put(c: Context, key: String, fp: String?, dh: Long?) { load(c)[key] = Pair(fp, dh); dirty = true }
+
+        @Synchronized fun save(c: Context) {
+            if (!dirty) return
+            try {
+                val m = load(c)
+                // Größe begrenzen
+                val entries = m.entries.toList().takeLast(30_000)
+                file(c).writeText(entries.joinToString("\n") { "${it.key}\t${it.value.first ?: ""}\t${it.value.second ?: ""}" })
+                dirty = false
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun cacheKey(f: File) = f.absolutePath + "|" + f.length() + "|" + f.lastModified()
+
+    private fun cachedFp(c: Context, f: File): String? {
+        val k = cacheKey(f)
+        val hit = FpCache.load(c)[k]
+        if (hit?.first != null) return hit.first
+        val fp = try { fingerprint(f) } catch (e: Exception) { null }
+        FpCache.put(c, k, fp, hit?.second)
+        return fp
+    }
+
+    private fun cachedDhash(c: Context, f: File): Long? {
+        val k = cacheKey(f)
+        val hit = FpCache.load(c)[k]
+        if (hit?.second != null) return hit.second
+        val dh = imageDhash(f) ?: return null
+        FpCache.put(c, k, hit?.first, dh)
+        return dh
+    }
+
+    /** dHash eines Bildes: auf 9×8 Graustufen verkleinern und Helligkeitsverlauf vergleichen. */
+    private fun imageDhash(f: File): Long? = try {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(f.path, o)
+        var s = 1
+        while (o.outWidth / (s * 2) >= 32 && o.outHeight / (s * 2) >= 32) s *= 2
+        val bmp = android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = s })
+        if (bmp == null) null else {
+            val small = android.graphics.Bitmap.createScaledBitmap(bmp, 9, 8, true)
+            val gray = IntArray(72) { i ->
+                val p = small.getPixel(i % 9, i / 9)
+                (android.graphics.Color.red(p) * 299 + android.graphics.Color.green(p) * 587 + android.graphics.Color.blue(p) * 114) / 1000
+            }
+            if (small !== bmp) small.recycle()
+            bmp.recycle()
+            Dedup.dhash(gray)
+        }
+    } catch (e: Throwable) { null }
+
+    /**
+     * Fingerabdrücke der Galerie-Dateien (außerhalb von WhatsApp) mit gleicher Größe wie ein Kandidat.
+     * So wird auch erkannt, wenn ein Bild schon anders in der Galerie liegt (z. B. früher von Hand gespeichert).
+     */
+    private fun galleryFingerprints(c: Context, sizes: Set<Long>): Set<String> {
+        if (sizes.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        val uris = listOf(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),
+        )
+        @Suppress("DEPRECATION") val dataCol = MediaStore.MediaColumns.DATA
+        for (u in uris) try {
+            c.contentResolver.query(u, arrayOf(dataCol, MediaStore.MediaColumns.SIZE), null, null, null)?.use { cur ->
+                while (cur.moveToNext()) {
+                    val size = cur.getLong(1)
+                    if (size !in sizes) continue
+                    val path = cur.getString(0) ?: continue
+                    if (path.contains("/com.whatsapp") || path.contains("/WhatsApp/Media") || path.contains("/WhatsApp Business/Media")) continue
+                    val f = File(path)
+                    if (f.isFile) cachedFp(c, f)?.let { out.add(it) }
+                }
+            }
+        } catch (e: Exception) { Diag.log(c, "Galerie-Abgleich: $e") }
+        return out
+    }
+
+    /** Markiert doppelte (gleicher Inhalt) und ähnliche Bilder in der Liste. */
+    private fun markDuplicates(c: Context, list: List<Candidate>) {
+        if (list.isEmpty()) return
+        val t0 = System.currentTimeMillis()
+        try {
+            val fps = HashMap<String, String?>()
+            for (cand in list) fps[cand.key] = cachedFp(c, cand.file)
+            val open = list.filter { it.state == Dedup.State.NEW }
+            val gallery = galleryFingerprints(c, open.map { it.file.length() }.toSet())
+            val savedFps = HashSet<String>(gallery)
+            savedFps.addAll(Prefs.hashes(c))
+            var budget = 1500   // Ähnlichkeits-Hash: höchstens so viele neu berechnen pro Suche
+            val items = list.map { cand ->
+                val dh = if (cand.video || !Prefs.markSimilar(c)) null else {
+                    val k = cacheKey(cand.file)
+                    FpCache.load(c)[k]?.second ?: if (budget-- > 0) cachedDhash(c, cand.file) else null
+                }
+                Dedup.Item(cand.key, cand.time, fps[cand.key], dh, cand.state == Dedup.State.SAVED)
+            }
+            Dedup.classify(items, savedFps)
+            val byKey = items.associateBy { it.id }
+            for (cand in list) byKey[cand.key]?.let { cand.state = it.state; cand.similar = it.similar }
+            Diag.log(c, "Doppelte: ${list.count { it.duplicate }} doppelt, ${list.count { it.similar }} ähnlich " +
+                "(Galerie-Treffer ${gallery.size}, ${System.currentTimeMillis() - t0} ms)")
+        } catch (e: Exception) {
+            Diag.log(c, "Doppelte-Erkennung fehlgeschlagen: $e")
+        } finally {
+            FpCache.save(c)
+        }
     }
 
     private fun mimeOf(name: String): String {
