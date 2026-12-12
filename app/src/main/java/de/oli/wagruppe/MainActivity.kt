@@ -144,16 +144,30 @@ class MainActivity : Activity() {
     private fun askCatchUp() {
         val groups = Prefs.groups(this)
         if (groups.isEmpty() || !MediaCopier.hasStorageAccess(this)) { Setup.openSettings(this); return }
-        val ranges = arrayOf("Letzte 24 Stunden", "Letzte 7 Tage", "Letzte 30 Tage", "Letzte 90 Tage")
-        val days = longArrayOf(1, 7, 30, 90)
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+        val ranges = arrayOf("Letzte 24 Stunden", "Letzte 7 Tage", "Letzte 30 Tage", "Letzte 90 Tage",
+            "Letzte 6 Monate", "Letztes Jahr", "Letzte 2 Jahre", "Alles (so weit wie vorhanden)", "Ab Datum wählen…")
+        val since = longArrayOf(now - day, now - 7 * day, now - 30 * day, now - 90 * day,
+            now - 182 * day, now - 365 * day, now - 730 * day, 0L, -1L)
+        fun start(from: Long) {
+            fun go(g: String) { catchUpGroup = g; catchUpSince = from.coerceAtLeast(1L); load(force = true) }
+            if (groups.size == 1) go(groups.first())
+            else AlertDialog.Builder(this).setTitle("In welches Album speichern?")
+                .setItems(groups.toTypedArray()) { _, j -> go(groups[j]) }.show()
+        }
         AlertDialog.Builder(this)
             .setTitle("Ältere Bilder nachholen")
             .setItems(ranges) { _, i ->
-                val since = System.currentTimeMillis() - days[i] * 86_400_000L
-                fun start(g: String) { catchUpGroup = g; catchUpSince = since; load(force = true) }
-                if (groups.size == 1) start(groups.first())
-                else AlertDialog.Builder(this).setTitle("In welches Album speichern?")
-                    .setItems(groups.toTypedArray()) { _, j -> start(groups[j]) }.show()
+                if (since[i] >= 0) start(since[i])
+                else {
+                    val cal = Calendar.getInstance().apply { add(Calendar.MONTH, -12) }
+                    android.app.DatePickerDialog(this, { _, y, m, d ->
+                        start(Calendar.getInstance().apply { set(y, m, d, 0, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis)
+                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).apply {
+                        datePicker.maxDate = now
+                    }.show()
+                }
             }
             .setNegativeButton("Abbrechen", null)
             .show()
@@ -343,7 +357,9 @@ class MainActivity : Activity() {
     private fun updateBar() {
         val vis = visible()
         val open = vis.count { !it.saved }
-        val prefix = if (catchUpSince > 0) "Nachholen aus allen Chats → Album „WhatsApp $catchUpGroup“\n" else ""
+        val prefix = if (catchUpSince > 0) "Nachholen aus allen Chats " +
+            (if (catchUpSince <= 1L) "(alles)" else "ab ${SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(Date(catchUpSince))}") +
+            " → Album „WhatsApp $catchUpGroup“\n" else ""
         info?.text = prefix + when {
             busy -> "Suche Bilder und Videos…"
             vis.isEmpty() && catchUpSince > 0 -> "In diesem Zeitraum nichts gefunden."
