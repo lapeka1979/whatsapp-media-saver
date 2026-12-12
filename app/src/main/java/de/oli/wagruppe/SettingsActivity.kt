@@ -73,7 +73,7 @@ class SettingsActivity : Activity() {
         val sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         sizeRow.addView(text("Dateien kleiner als "))
         sizeEdit = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER; setText(Prefs.minSizeKb(this@MainActivity).toString()); minEms = 3
+            inputType = InputType.TYPE_CLASS_NUMBER; setText(Prefs.minSizeKb(this@SettingsActivity).toString()); minEms = 3
             setOnFocusChangeListener { _, has -> if (!has) save(this) }
         }
         sizeRow.addView(sizeEdit)
@@ -170,10 +170,10 @@ class SettingsActivity : Activity() {
             row.addView(Button(this).apply {
                 text = "Entfernen"
                 setOnClickListener {
-                    AlertDialog.Builder(this@MainActivity)
+                    AlertDialog.Builder(this@SettingsActivity)
                         .setMessage("„$g“ entfernen? Bereits gespeicherte Bilder bleiben in der Galerie.")
                         .setPositiveButton("Entfernen") { _, _ ->
-                            Prefs.setGroups(this@MainActivity, Prefs.groups(this@MainActivity).filter { it != g }); refresh()
+                            Prefs.setGroups(this@SettingsActivity, Prefs.groups(this@SettingsActivity).filter { it != g }); refresh()
                         }
                         .setNegativeButton("Abbrechen", null).show()
                 }
@@ -199,7 +199,7 @@ class SettingsActivity : Activity() {
             else row.addView(Button(this).apply {
                 text = "Rückgängig"; textSize = 12f
                 setOnClickListener {
-                    if (MediaCopier.undo(this@MainActivity, e)) toast("Aus der Galerie entfernt") else toast("Konnte nicht entfernt werden")
+                    if (MediaCopier.undo(this@SettingsActivity, e)) toast("Aus der Galerie entfernt") else toast("Konnte nicht entfernt werden")
                     refreshHistory()
                 }
             })
