@@ -46,7 +46,28 @@ object Matching {
     fun findGroup(titles: List<String>, groups: List<String>): String? =
         groups.firstOrNull { g -> titles.any { matches(it, g) } }
 
-    /** Zu welcher Gruppen-Nachricht gehört eine Datei, die um [mtime] fertig gespeichert wurde? */
-    fun eventFor(mtime: Long, events: List<GroupEvent>, windowMs: Long, earlyMs: Long = 20_000L): GroupEvent? =
-        events.filter { mtime >= it.time - earlyMs && mtime <= it.time + windowMs }.maxByOrNull { it.time }
+    /**
+     * Zu welcher Nachricht gehört eine Datei, die um [mtime] fertig gespeichert wurde?
+     * [events] enthält Nachrichten ALLER Chats. Gewählt wird die letzte Medien-Nachricht davor
+     * (ersatzweise irgendeine Nachricht). Gehört sie zu einem anderen Chat, ist die Datei nicht von der Gruppe.
+     */
+    fun eventFor(mtime: Long, events: List<GroupEvent>, windowMs: Long, earlyMs: Long = 10_000L): GroupEvent? {
+        val inWindow = events.filter { mtime >= it.time - earlyMs && mtime <= it.time + windowMs }
+        return inWindow.filter { it.media }.maxByOrNull { it.time } ?: inWindow.maxByOrNull { it.time }
+    }
+
+    /** Eine Nachricht aus einer Benachrichtigung (MessagingStyle): Zeitstempel und Text. */
+    class Msg(val time: Long, val text: String?)
+
+    private val MEDIA_EMOJI = listOf("📷", "📸", "🎥", "📹", "🎬", "👾", "📄", "🖼")
+    private val MEDIA_WORDS = Regex("\\b(foto|fotos|photo|photos|bild|bilder|image|video|videos|gif|dokument|document)\\b", RegexOption.IGNORE_CASE)
+
+    /** Deutet der Nachrichtentext auf ein Bild/Video hin? (WhatsApp zeigt z. B. „📷 Foto“ oder „🎥 Video“.) */
+    fun isMediaText(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        return MEDIA_EMOJI.any { text.contains(it) } || MEDIA_WORDS.containsMatchIn(text)
+    }
+
+    /** Nur Nachrichten, die neuer sind als die zuletzt gesehene – WhatsApp postet alte Benachrichtigungen oft erneut. */
+    fun newMessages(msgs: List<Msg>, lastSeen: Long): List<Msg> = msgs.filter { it.time > lastSeen }
 }

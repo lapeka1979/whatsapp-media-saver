@@ -186,6 +186,12 @@ class MainActivity : Activity() {
         load()
     }
 
+    override fun onStop() {
+        super.onStop()
+        // „Nachholen“ (alle Chats) nie beim nächsten Öffnen weiterlaufen lassen
+        if (catchUpSince > 0) { catchUpSince = 0; candidates = emptyList(); selected.clear() }
+    }
+
     override fun onDestroy() {
         thumbPool.shutdownNow()
         handler.removeCallbacksAndMessages(null)
@@ -363,7 +369,7 @@ class MainActivity : Activity() {
     private fun updateBar() {
         val vis = visible()
         val open = vis.count { !it.saved }
-        val prefix = if (catchUpSince > 0) "Nachholen aus allen Chats " +
+        val prefix = if (catchUpSince > 0) "⚠️ ALLE CHATS (Nachholen) – nur auswählen, was zur Gruppe gehört. Zeitraum " +
             (if (catchUpSince <= 1L) "(alles)" else "ab ${SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY).format(Date(catchUpSince))}") +
             " → Album „WhatsApp $catchUpGroup“\n" else ""
         info?.text = prefix + when {
@@ -373,6 +379,7 @@ class MainActivity : Activity() {
             else -> "$open neu · ${vis.size - open} schon gespeichert" +
                 hiddenDuplicates().let { if (it > 0) " · $it doppelte ausgeblendet" else "" }
         }
+        info?.setBackgroundColor(if (catchUpSince > 0) Color.argb(70, 255, 140, 0) else Color.TRANSPARENT)
         val emptyState = vis.isEmpty() && !busy
         selectAllButton?.visibility = if (open > 0 || emptyState) View.VISIBLE else View.GONE
         selectAllButton?.text = when {

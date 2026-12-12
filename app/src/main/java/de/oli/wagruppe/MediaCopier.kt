@@ -115,7 +115,9 @@ object MediaCopier {
     fun findCandidates(c: Context): List<Candidate> {
         val groups = Prefs.groups(c)
         val known = groups.associateBy { it.lowercase() }
-        val events = Prefs.events(c).filter { it.group.lowercase() in known }.sortedBy { it.time }
+        // Nachrichten aller Chats: eine Datei gehört nur dann zur Gruppe, wenn die passendste Nachricht von ihr kam
+        val allEvents = Prefs.events(c).sortedBy { it.time }
+        val events = allEvents.filter { it.group.lowercase() in known }
         val window = Prefs.windowSeconds(c) * 1000L
         val minTime = (events.firstOrNull()?.time ?: Long.MAX_VALUE) - 20_000L
 
@@ -127,7 +129,7 @@ object MediaCopier {
         for (f in files) {
             val m = f.file.lastModified()
             // letzte Gruppen-Nachricht vor (oder kurz nach) dem Speicherzeitpunkt der Datei
-            val ev = Matching.eventFor(m, events, window)
+            val ev = Matching.eventFor(m, allEvents, window)?.takeIf { it.group.lowercase() in known }
             val group = when {
                 ev != null -> known[ev.group.lowercase()]!!
                 f.inPrivate && doPrivate -> groups.first()

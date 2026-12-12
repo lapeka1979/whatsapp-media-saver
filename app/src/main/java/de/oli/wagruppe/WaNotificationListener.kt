@@ -1,6 +1,7 @@
 package de.oli.wagruppe
 
 import android.app.Notification
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -44,10 +45,32 @@ class WaNotificationListener : NotificationListenerService() {
         if (!name.equals("WhatsApp", true)) Prefs.addSeenChat(this, name)
 
         val group = Matching.findGroup(titles, Prefs.groups(this))
+        val chat = group ?: name
         val isGroup = ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
-        Diag.log(this, "WhatsApp-Benachrichtigung: " + titles.distinct().joinToString(" | ") { "„$it“" } +
-            (if (isGroup) " [Gruppe]" else "") + " → " + (group?.let { "erkannt als „$it“" } ?: "keine eingestellte Gruppe"))
-        if (group != null) Prefs.addEvent(this, group, sbn.postTime)
+
+        // Nachrichten mit Zeitstempel (MessagingStyle); sonst Zeit und Text der Benachrichtigung
+        val msgs = ArrayList<Matching.Msg>()
+        ex.getParcelableArray(Notification.EXTRA_MESSAGES)?.forEach { p ->
+            val b = p as? Bundle ?: return@forEach
+            val t = b.getLong("time", 0L)
+            if (t > 0) msgs.add(Matching.Msg(t, b.getCharSequence("text")?.toString()))
+        }
+        if (msgs.isEmpty()) msgs.add(Matching.Msg(if (n.`when` > 0) n.`when` else sbn.postTime,
+            ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()))
+
+        val lastSeen = Prefs.lastMsgTime(this, chat)
+        val fresh = Matching.newMessages(msgs, lastSeen)
+        val label = titles.distinct().joinToString(" | ") { "„$it“" } + (if (isGroup) " [Gruppe]" else "")
+        if (fresh.isEmpty()) {
+            Diag.log(this, "WhatsApp: $label → nur Aktualisierung, keine neue Nachricht (ignoriert)")
+            return
+        }
+        Prefs.setLastMsgTime(this, chat, fresh.maxOf { it.time })
+        val media = fresh.any { Matching.isMediaText(it.text) }
+        // Zeitpunkt = jetzt (Ankunft), nicht der Sendezeitpunkt: so passt er zur Download-Zeit der Datei
+        Prefs.addEvent(this, chat, sbn.postTime, media, group != null)
+        Diag.log(this, "WhatsApp: $label → ${fresh.size} neue Nachricht(en)" + (if (media) ", mit Bild/Video" else "") +
+            " → " + (group?.let { "Gruppe „$it“" } ?: "anderer Chat"))
     }
 
 }

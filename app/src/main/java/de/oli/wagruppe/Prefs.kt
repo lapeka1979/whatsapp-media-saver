@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Ein Treffer: eine Nachricht aus einer der Gruppen kam zu Zeitpunkt [time] an. */
-data class GroupEvent(val group: String, val time: Long)
+data class GroupEvent(val group: String, val time: Long, val media: Boolean = true)
 
 /** Eine kopierte Datei (für Verlauf und Rückgängig). */
 data class HistoryEntry(
@@ -60,25 +60,33 @@ object Prefs {
     fun setMinSizeKb(c: Context, v: Int) = sp(c).edit().putInt("min_size_kb", v.coerceIn(0, 10_000)).apply()
 
     /** Wie lange nach einer Gruppen-Nachricht neue Dateien dieser Gruppe zugeordnet werden. */
-    fun windowSeconds(c: Context): Int = sp(c).getInt("window_seconds", 120)
+    fun windowSeconds(c: Context): Int = sp(c).getInt("window_seconds_v2", 60)
 
     // ---- erkannte Nachrichten (schreibt der Benachrichtigungs-Dienst, sonst nichts) ----
+    /**
+     * Neue Nachricht(en) aus einem WhatsApp-Chat (jeder Chat, nicht nur die eingestellten Gruppen –
+     * so kann man später entscheiden, zu welchem Chat eine Datei am besten passt).
+     */
     @Synchronized
-    fun addEvent(c: Context, group: String, time: Long) {
+    fun addEvent(c: Context, chat: String, time: Long, media: Boolean, configured: Boolean) {
         val keepFrom = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
         val list = events(c).filter { it.time >= keepFrom }.toMutableList()
-        // Nachrichten derselben Gruppe kurz hintereinander zusammenfassen
-        val last = list.lastOrNull { it.group == group }
-        if (last != null && time - last.time < 15_000L) return
-        list.add(GroupEvent(group, time))
+        if (list.any { it.group == chat && kotlin.math.abs(it.time - time) < 2_000L && (it.media || !media) }) return
+        list.add(GroupEvent(chat, time, media))
         val a = JSONArray()
-        list.takeLast(2000).forEach { a.put(JSONObject().put("g", it.group).put("t", it.time)) }
-        sp(c).edit().putString("events", a.toString()).putLong("last_event_" + group.lowercase(), time).apply()
+        list.sortedBy { it.time }.takeLast(6000).forEach { a.put(JSONObject().put("g", it.group).put("t", it.time).put("m", it.media)) }
+        val e = sp(c).edit().putString("events", a.toString())
+        if (configured) e.putLong("last_event_" + chat.lowercase(), time)
+        e.apply()
     }
+
+    /** Zeitstempel der neuesten Nachricht, die wir von diesem Chat schon gesehen haben. */
+    fun lastMsgTime(c: Context, chat: String): Long = sp(c).getLong("last_msg_" + chat.lowercase(), 0L)
+    fun setLastMsgTime(c: Context, chat: String, t: Long) = sp(c).edit().putLong("last_msg_" + chat.lowercase(), t).apply()
 
     fun events(c: Context): List<GroupEvent> {
         val a = JSONArray(sp(c).getString("events", "[]"))
-        return (0 until a.length()).map { val o = a.getJSONObject(it); GroupEvent(o.getString("g"), o.getLong("t")) }
+        return (0 until a.length()).map { val o = a.getJSONObject(it); GroupEvent(o.getString("g"), o.getLong("t"), o.optBoolean("m", true)) }
     }
 
     /** Zuletzt gesehene WhatsApp-Chatnamen (nur Namen), damit man den Gruppennamen exakt übernehmen kann. */

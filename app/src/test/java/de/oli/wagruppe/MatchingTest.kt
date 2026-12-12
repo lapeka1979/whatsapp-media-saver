@@ -55,4 +55,40 @@ class MatchingTest {
         assertEquals(e2, Matching.eventFor(1_100_000L + 1_000, events, win))      // neuere Nachricht gewinnt
         assertNull(Matching.eventFor(1_100_000L + 200_000, events, win))          // zu spät
     }
+
+    @Test fun otherChatCloserWins() {
+        val group = GroupEvent(g, 1_000_000L, media = true)
+        val other = GroupEvent("Mama", 1_030_000L, media = true)
+        // Datei 35 s nach Gruppen-Nachricht, aber 5 s nach Mamas Bild -> gehört zu Mama
+        assertEquals(other, Matching.eventFor(1_035_000L, listOf(group, other), 60_000L))
+        // Datei 10 s nach Gruppen-Nachricht -> Gruppe
+        assertEquals(group, Matching.eventFor(1_010_000L, listOf(group, other), 60_000L))
+    }
+
+    @Test fun mediaMessagePreferredOverText() {
+        val groupPic = GroupEvent(g, 1_000_000L, media = true)
+        val otherText = GroupEvent("Mama", 1_005_000L, media = false)
+        assertEquals(groupPic, Matching.eventFor(1_008_000L, listOf(groupPic, otherText), 60_000L))
+        val otherPic = GroupEvent("Mama", 1_006_000L, media = true)
+        assertEquals(otherPic, Matching.eventFor(1_008_000L, listOf(groupPic, otherText, otherPic), 60_000L))
+    }
+
+    @Test fun repostedNotificationHasNoNewMessages() {
+        val msgs = listOf(Matching.Msg(100, "📷 Foto"), Matching.Msg(200, "Hallo"))
+        assertEquals(2, Matching.newMessages(msgs, 0).size)
+        assertEquals(1, Matching.newMessages(msgs, 150).size)
+        assertTrue(Matching.newMessages(msgs, 200).isEmpty())   // gleiche Nachrichten erneut gepostet
+    }
+
+    @Test fun mediaTexts() {
+        assertTrue(Matching.isMediaText("📷 Foto"))
+        assertTrue(Matching.isMediaText("🎥 Video"))
+        assertTrue(Matching.isMediaText("📷 Schaut mal, der Hund!"))
+        assertTrue(Matching.isMediaText("Photo"))
+        assertTrue(Matching.isMediaText("GIF"))
+        assertTrue(Matching.isMediaText("📄 Rechnung.pdf"))
+        assertFalse(Matching.isMediaText("Hallo zusammen"))
+        assertFalse(Matching.isMediaText("Fotografie ist toll"))
+        assertFalse(Matching.isMediaText(null))
+    }
 }
