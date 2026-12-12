@@ -153,6 +153,40 @@ object MediaCopier {
         return out.sortedByDescending { it.time }
     }
 
+    // ---------- Sammel-Modus ----------
+    private fun snapshotFile(c: Context) = c.getFileStreamPath("collect.snapshot")
+
+    /** Startet das Sammeln: merkt sich alle jetzt vorhandenen Mediendateien. */
+    fun startCollect(c: Context, group: String) {
+        val files = ArrayList<Found>()
+        mediaRoots().forEach { walk(it, false, files, 0L) }
+        snapshotFile(c).writeText(files.joinToString("\n") { it.file.absolutePath })
+        Prefs.setCollect(c, group, System.currentTimeMillis())
+        Diag.log(c, "Sammeln gestartet für „$group“ (${files.size} vorhandene Dateien gemerkt)")
+    }
+
+    fun endCollect(c: Context) {
+        Prefs.setCollect(c, "", 0L)
+        snapshotFile(c).delete()
+    }
+
+    /** Alle seit dem Start neu heruntergeladenen Dateien, der Sammel-Gruppe zugeordnet. */
+    fun findCollected(c: Context): Pair<List<Candidate>, Int> {
+        val group = Prefs.collectGroup(c)
+        val before = try { snapshotFile(c).readLines().toHashSet() } catch (e: Exception) { HashSet() }
+        val files = ArrayList<Found>()
+        mediaRoots().forEach { walk(it, false, files, 0L) }
+        val byPath = files.associateBy { it.file.absolutePath }
+        val d = Collect.diff(before, files.map { Collect.FileInfo(it.file.absolutePath, it.file.lastModified()) }, System.currentTimeMillis())
+        val out = d.ready.mapNotNull { byPath[it.path] }.filter { wanted(c, it) }.map {
+            val video = it.kind == Kind.VIDEO || it.file.name.endsWith(".mp4", true)
+            Candidate(it.file, group, video, Prefs.isSeenFile(c, it.file.absolutePath + "|" + it.file.length()))
+        }
+        markDuplicates(c, out)
+        Diag.log(c, "Sammeln „$group“: ${d.ready.size} neue Dateien, ${out.size} passend, ${d.stillLoading} laden noch")
+        return Pair(out.sortedByDescending { it.time }, d.stillLoading)
+    }
+
     /**
      * „Nachholen“: alle Bilder/Videos aus allen Chats seit [sinceMs], ohne Gruppen-Zuordnung.
      * Gespeichert wird ins Album von [targetGroup]; man wählt selbst aus, was dazugehört.

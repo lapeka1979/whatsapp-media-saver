@@ -177,6 +177,11 @@ object Prefs {
     fun layout(c: Context): String = sp(c).getString("layout", LAYOUT_DAYS) ?: LAYOUT_DAYS
     fun setLayout(c: Context, v: String) = sp(c).edit().putString("layout", v).apply()
 
+    fun collectGroup(c: Context): String = sp(c).getString("collect_group", "") ?: ""
+    fun collectStart(c: Context): Long = sp(c).getLong("collect_start", 0L)
+    fun setCollect(c: Context, group: String, start: Long) =
+        sp(c).edit().putString("collect_group", group).putLong("collect_start", start).apply()
+
     fun setupDone(c: Context) = bool(c, "setup_done", false)
     fun setSetupDone(c: Context, v: Boolean) = setBool(c, "setup_done", v)
 

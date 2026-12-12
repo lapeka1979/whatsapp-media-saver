@@ -63,6 +63,9 @@ class MainActivity : Activity() {
     private var catchUpSince = 0L          // > 0: „Nachholen“-Modus (alle Chats ab diesem Zeitpunkt)
     private var catchUpGroup = ""
 
+    private lateinit var collectBar: LinearLayout
+    private var collectLoading = 0
+    private val autoSelected = HashSet<String>()
     private lateinit var banner: LinearLayout
     private lateinit var bannerText: TextView
     private lateinit var bannerFix: Button
@@ -104,6 +107,9 @@ class MainActivity : Activity() {
         banner.addView(bannerText); banner.addView(bannerFix)
         root.addView(banner)
 
+        collectBar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        root.addView(collectBar)
+
         content = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
         root.addView(content)
 
@@ -142,6 +148,7 @@ class MainActivity : Activity() {
 
     /** „Nachholen“: Medien aus allen Chats eines Zeitraums anzeigen, man wählt selbst aus. */
     private fun askCatchUp() {
+        if (collecting()) { android.widget.Toast.makeText(this, "Erst das Sammeln beenden", android.widget.Toast.LENGTH_LONG).show(); return }
         val groups = Prefs.groups(this)
         if (groups.isEmpty() || !MediaCopier.hasStorageAccess(this)) { Setup.openSettings(this); return }
         val now = System.currentTimeMillis()
@@ -181,6 +188,8 @@ class MainActivity : Activity() {
             return
         }
         updateBanner()
+        if (Collect.expired(Prefs.collectStart(this), System.currentTimeMillis())) MediaCopier.endCollect(this)
+        updateCollectBar()
         val mode = Prefs.layout(this)
         if (mode != layoutMode || content.childCount == 0) { layoutMode = mode; buildLayout() }
         load()
@@ -223,7 +232,7 @@ class MainActivity : Activity() {
         info?.text = "Suche Bilder und Videos…"
         Thread {
             val found = try { find() } catch (e: Exception) { emptyList() }
-            if (catchUpSince == 0L && Prefs.autoSave(this) && found.any { !it.saved }) {
+            if (catchUpSince == 0L && !collecting() && Prefs.autoSave(this) && found.any { !it.saved }) {
                 val r = MediaCopier.save(this, found.filter { !it.saved })
                 val again = try { find() } catch (e: Exception) { found }
                 runOnUiThread { busy = false; setCandidates(again); showUndo(r) }
@@ -231,12 +240,103 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun find(): List<MediaCopier.Candidate> =
-        if (catchUpSince > 0) MediaCopier.findRecent(this, catchUpSince, catchUpGroup) else MediaCopier.findCandidates(this)
+    private fun collecting() = Prefs.collectStart(this) > 0
+
+    private fun find(): List<MediaCopier.Candidate> = when {
+        collecting() -> MediaCopier.findCollected(this).let { collectLoading = it.second; it.first }
+        catchUpSince > 0 -> MediaCopier.findRecent(this, catchUpSince, catchUpGroup)
+        else -> MediaCopier.findCandidates(this)
+    }
+
+    // ---------- Sammel-Modus (für Gruppen mit erweitertem Chat-Datenschutz) ----------
+    private fun updateCollectBar() {
+        collectBar.removeAllViews()
+        val groups = Prefs.groups(this)
+        if (groups.isEmpty() || !MediaCopier.hasStorageAccess(this)) { collectBar.visibility = View.GONE; return }
+        collectBar.visibility = View.VISIBLE
+        if (!collecting()) {
+            collectBar.setBackgroundColor(Color.TRANSPARENT)
+            collectBar.addView(Ui.pillButton(this, "📥  Bilder aus " + (if (groups.size == 1) "„${groups[0]}“" else "einer Gruppe") + " sammeln").apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+                setOnClickListener { askStartCollect() }
+            })
+            collectBar.addView(TextView(this).apply {
+                text = "Für Gruppen mit Chat-Datenschutz: In WhatsApp die Bilder antippen, die App übernimmt sie danach."
+                textSize = 12f; setTextColor(Color.GRAY); gravity = Gravity.CENTER; setPadding(0, dp(2), 0, 0)
+            })
+            return
+        }
+        val g = Prefs.collectGroup(this)
+        val since = SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(Prefs.collectStart(this)))
+        collectBar.setBackgroundColor(Color.argb(70, 37, 211, 102))
+        collectBar.addView(TextView(this).apply {
+            text = "📥 Sammeln für „$g“ läuft seit $since Uhr.\nIn WhatsApp nur diese Gruppe öffnen und die Bilder/Videos antippen, dann hierher zurück." +
+                if (collectLoading > 0) "\n⏳ $collectLoading Datei(en) laden noch – gleich „Aktualisieren“." else ""
+            textSize = 14f
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun b(t: String, w: Float, f: () -> Unit) = Button(this).apply {
+            text = t; isAllCaps = false; textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, w); setOnClickListener { f() }
+        }
+        row.addView(b("WhatsApp öffnen", 1.3f) { openWhatsApp() })
+        row.addView(b("Aktualisieren", 1f) { load(force = true) })
+        row.addView(b("Fertig", 0.8f) { finishCollect() })
+        collectBar.addView(row)
+    }
+
+    private fun askStartCollect() {
+        val groups = Prefs.groups(this)
+        fun start(g: String) {
+            catchUpSince = 0
+            busy = true
+            Thread {
+                try { MediaCopier.startCollect(this, g) } catch (e: Exception) { Diag.log(this, "Sammeln-Start fehlgeschlagen: $e") }
+                runOnUiThread {
+                    busy = false; autoSelected.clear(); selected.clear(); collectLoading = 0
+                    updateCollectBar(); setCandidates(emptyList())
+                    AlertDialog.Builder(this)
+                        .setTitle("Sammeln für „$g“")
+                        .setMessage("1. Gleich öffnet sich WhatsApp.\n2. Öffne NUR die Gruppe „$g“.\n3. Tippe die Bilder und Videos an, die du haben willst, damit sie herunterladen.\n4. Komm zurück in diese App: die neuen Bilder sind schon ausgewählt, du tippst nur noch auf „Speichern“.\n\nWie beim Speichern von Hand in WhatsApp: bitte respektiere, wenn jemand in der Gruppe nicht möchte, dass Bilder gespeichert werden.")
+                        .setPositiveButton("WhatsApp öffnen") { _, _ -> openWhatsApp() }
+                        .setNegativeButton("Später", null)
+                        .show()
+                }
+            }.start()
+        }
+        if (groups.size == 1) start(groups[0])
+        else AlertDialog.Builder(this).setTitle("Für welche Gruppe sammeln?")
+            .setItems(groups.toTypedArray()) { _, i -> start(groups[i]) }.show()
+    }
+
+    private fun openWhatsApp() {
+        val i = packageManager.getLaunchIntentForPackage("com.whatsapp")
+            ?: packageManager.getLaunchIntentForPackage("com.whatsapp.w4b")
+        if (i == null) { android.widget.Toast.makeText(this, "WhatsApp nicht gefunden", android.widget.Toast.LENGTH_LONG).show(); return }
+        startActivity(i)
+    }
+
+    private fun finishCollect() {
+        val unsaved = candidates.count { !it.saved }
+        fun end() {
+            MediaCopier.endCollect(this); autoSelected.clear(); selected.clear(); collectLoading = 0
+            updateCollectBar(); load(force = true)
+        }
+        if (unsaved == 0) end()
+        else AlertDialog.Builder(this)
+            .setMessage("$unsaved gesammelte Datei(en) sind noch nicht gespeichert. Trotzdem beenden?")
+            .setPositiveButton("Beenden") { _, _ -> end() }
+            .setNegativeButton("Zurück", null).show()
+    }
 
     private fun setCandidates(found: List<MediaCopier.Candidate>) {
         candidates = found
         selected.retainAll(found.filter { !it.saved }.map { it.key }.toSet())
+        if (collecting()) {
+            // Gesammelte neue Dateien gleich auswählen (aber nicht erneut, wenn man sie abgewählt hat)
+            found.filter { !it.saved && it.key !in autoSelected }.forEach { autoSelected.add(it.key); selected.add(it.key) }
+            updateCollectBar()
+        }
         if (groupFilter != null && found.none { it.group == groupFilter }) groupFilter = null
         if (layoutMode == Prefs.LAYOUT_SWIPE) {
             swipeList = found.filter { !it.saved && !Prefs.isSkipped(this, it.key) }.sortedBy { it.time }
@@ -374,13 +474,14 @@ class MainActivity : Activity() {
             " → Album „WhatsApp $catchUpGroup“\n" else ""
         info?.text = prefix + when {
             busy -> "Suche Bilder und Videos…"
+            vis.isEmpty() && collecting() -> "Noch keine neuen Bilder. Öffne WhatsApp, tippe in der Gruppe Bilder an und komm zurück."
             vis.isEmpty() && catchUpSince > 0 -> "In diesem Zeitraum nichts gefunden."
             vis.isEmpty() -> "Noch nichts gefunden. Neue Bilder aus deinen Gruppen erscheinen hier, sobald eine Nachricht kommt. Bilder von vorher: „Ältere nachholen“."
             else -> "$open neu · ${vis.size - open} schon gespeichert" +
                 hiddenDuplicates().let { if (it > 0) " · $it doppelte ausgeblendet" else "" }
         }
         info?.setBackgroundColor(if (catchUpSince > 0) Color.argb(70, 255, 140, 0) else Color.TRANSPARENT)
-        val emptyState = vis.isEmpty() && !busy
+        val emptyState = vis.isEmpty() && !busy && !collecting()
         selectAllButton?.visibility = if (open > 0 || emptyState) View.VISIBLE else View.GONE
         selectAllButton?.text = when {
             emptyState && catchUpSince > 0 -> "Beenden"

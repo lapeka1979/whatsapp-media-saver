@@ -11,8 +11,8 @@ android {
         applicationId = "de.oli.wagruppe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "3.5"
+        versionCode = 9
+        versionName = "4.0"
     }
 
     signingConfigs {

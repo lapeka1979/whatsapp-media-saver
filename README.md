@@ -23,6 +23,11 @@ Beim ersten Start führt ein Assistent in 3 Schritten durch die Einrichtung; obe
 mit „Beheben“-Knopf direkt zur richtigen Systemeinstellung. Nach dem Speichern erscheint unten „Rückgängig“.
 Dunkelmodus und große Systemschrift werden automatisch übernommen.
 
+**Sammel-Modus** für Gruppen mit erweitertem Chat-Datenschutz (dort lädt WhatsApp nichts automatisch):
+„📥 Bilder sammeln“ tippen, WhatsApp öffnet sich, in der Gruppe die gewünschten Bilder/Videos antippen, zurück
+in die App: alles, was in der Zwischenzeit heruntergeladen wurde, ist der Gruppe zugeordnet und schon ausgewählt.
+Funktioniert auch für alte Bilder und unabhängig von Datei-Zeitstempeln (Vorher/Nachher-Vergleich der Dateien).
+
 Weitere Funktionen: Verlauf mit „Rückgängig“, Filter (Bilder, Videos, GIFs, Mindestgröße gegen Sticker),
 doppelte Dateien werden am Inhalt erkannt (auch mit anderem Namen, weitergeleitet oder schon in der Galerie) und ausgeblendet, ähnliche Bilder (neu komprimiert) werden markiert, Status-Check mit Warnungen.
 
