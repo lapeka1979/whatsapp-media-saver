@@ -60,6 +60,8 @@ class MainActivity : Activity() {
     @Volatile private var busy = false
     private var layoutMode = Prefs.LAYOUT_DAYS
     private var setupShown = false
+    private var catchUpSince = 0L          // > 0: „Nachholen“-Modus (alle Chats ab diesem Zeitpunkt)
+    private var catchUpGroup = ""
 
     private lateinit var banner: LinearLayout
     private lateinit var bannerText: TextView
@@ -120,11 +122,42 @@ class MainActivity : Activity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add("Einstellungen").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, 1, 0, "Nachholen").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        menu.add(0, 2, 1, "Einstellungen").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         return true
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean { Setup.openSettings(this); return true }
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        menu.findItem(1)?.title = if (catchUpSince > 0) "Nachholen beenden" else "Ältere Bilder nachholen"
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            1 -> if (catchUpSince > 0) { catchUpSince = 0; load(force = true) } else askCatchUp()
+            else -> Setup.openSettings(this)
+        }
+        return true
+    }
+
+    /** „Nachholen“: Medien aus allen Chats eines Zeitraums anzeigen, man wählt selbst aus. */
+    private fun askCatchUp() {
+        val groups = Prefs.groups(this)
+        if (groups.isEmpty() || !MediaCopier.hasStorageAccess(this)) { Setup.openSettings(this); return }
+        val ranges = arrayOf("Letzte 24 Stunden", "Letzte 7 Tage", "Letzte 30 Tage", "Letzte 90 Tage")
+        val days = longArrayOf(1, 7, 30, 90)
+        AlertDialog.Builder(this)
+            .setTitle("Ältere Bilder nachholen")
+            .setItems(ranges) { _, i ->
+                val since = System.currentTimeMillis() - days[i] * 86_400_000L
+                fun start(g: String) { catchUpGroup = g; catchUpSince = since; load(force = true) }
+                if (groups.size == 1) start(groups.first())
+                else AlertDialog.Builder(this).setTitle("In welches Album speichern?")
+                    .setItems(groups.toTypedArray()) { _, j -> start(groups[j]) }.show()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
 
     override fun onResume() {
         super.onResume()
@@ -162,20 +195,24 @@ class MainActivity : Activity() {
     }
 
     // ---------- Laden ----------
-    private fun load() {
+    private fun load(force: Boolean = false) {
         if (busy) return
+        invalidateOptionsMenu()
         if (!MediaCopier.hasStorageAccess(this) || Prefs.groups(this).isEmpty()) { setCandidates(emptyList()); return }
         busy = true
         info?.text = "Suche Bilder und Videos…"
         Thread {
-            val found = try { MediaCopier.findCandidates(this) } catch (e: Exception) { emptyList() }
-            if (Prefs.autoSave(this) && found.any { !it.saved }) {
+            val found = try { find() } catch (e: Exception) { emptyList() }
+            if (catchUpSince == 0L && Prefs.autoSave(this) && found.any { !it.saved }) {
                 val r = MediaCopier.save(this, found.filter { !it.saved })
-                val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { found }
+                val again = try { find() } catch (e: Exception) { found }
                 runOnUiThread { busy = false; setCandidates(again); showUndo(r) }
             } else runOnUiThread { busy = false; setCandidates(found) }
         }.start()
     }
+
+    private fun find(): List<MediaCopier.Candidate> =
+        if (catchUpSince > 0) MediaCopier.findRecent(this, catchUpSince, catchUpGroup) else MediaCopier.findCandidates(this)
 
     private fun setCandidates(found: List<MediaCopier.Candidate>) {
         candidates = found
@@ -207,7 +244,16 @@ class MainActivity : Activity() {
         }
         info = TextView(this).apply { textSize = if (clean) 16f else 14f; layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
         bar.addView(info)
-        selectAllButton = Button(this).apply { isAllCaps = false; setOnClickListener { toggleAll() } }
+        selectAllButton = Button(this).apply {
+            isAllCaps = false
+            setOnClickListener {
+                when {
+                    visible().isNotEmpty() -> toggleAll()
+                    catchUpSince > 0 -> { catchUpSince = 0; load(force = true) }
+                    else -> askCatchUp()
+                }
+            }
+        }
         bar.addView(selectAllButton)
         col.addView(bar)
 
@@ -297,13 +343,21 @@ class MainActivity : Activity() {
     private fun updateBar() {
         val vis = visible()
         val open = vis.count { !it.saved }
-        info?.text = when {
+        val prefix = if (catchUpSince > 0) "Nachholen aus allen Chats → Album „WhatsApp $catchUpGroup“\n" else ""
+        info?.text = prefix + when {
             busy -> "Suche Bilder und Videos…"
-            vis.isEmpty() -> "Noch nichts gefunden. Neue Bilder aus deinen Gruppen erscheinen hier."
+            vis.isEmpty() && catchUpSince > 0 -> "In diesem Zeitraum nichts gefunden."
+            vis.isEmpty() -> "Noch nichts gefunden. Neue Bilder aus deinen Gruppen erscheinen hier, sobald eine Nachricht kommt. Bilder von vorher: „Ältere nachholen“."
             else -> "$open neu · ${vis.size - open} schon gespeichert"
         }
-        selectAllButton?.visibility = if (open > 0) View.VISIBLE else View.GONE
-        selectAllButton?.text = if (open > 0 && vis.filter { !it.saved }.all { it.key in selected }) "Keine auswählen" else "Alle auswählen"
+        val emptyState = vis.isEmpty() && !busy
+        selectAllButton?.visibility = if (open > 0 || emptyState) View.VISIBLE else View.GONE
+        selectAllButton?.text = when {
+            emptyState && catchUpSince > 0 -> "Beenden"
+            emptyState -> "Ältere nachholen"
+            open > 0 && vis.filter { !it.saved }.all { it.key in selected } -> "Keine auswählen"
+            else -> "Alle auswählen"
+        }
         saveButton?.isEnabled = selected.isNotEmpty() && !busy
         saveButton?.text = if (selected.isEmpty()) "Bilder antippen zum Auswählen" else "${selected.size} speichern"
     }
@@ -315,7 +369,7 @@ class MainActivity : Activity() {
         saveButton?.isEnabled = false
         Thread {
             val r = MediaCopier.save(this, todo) { n -> runOnUiThread { saveButton?.text = "Speichere $n von ${todo.size}…" } }
-            val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { candidates }
+            val again = try { find() } catch (e: Exception) { candidates }
             runOnUiThread { busy = false; selected.clear(); setCandidates(again); showUndo(r) }
         }.start()
     }
@@ -345,7 +399,7 @@ class MainActivity : Activity() {
         if (list.isEmpty()) return
         Thread {
             list.forEach { MediaCopier.undo(this, it) }
-            val again = try { MediaCopier.findCandidates(this) } catch (e: Exception) { candidates }
+            val again = try { find() } catch (e: Exception) { candidates }
             runOnUiThread { setCandidates(again) }
         }.start()
     }
@@ -357,7 +411,7 @@ class MainActivity : Activity() {
         content.addView(col)
         if (busy) { col.addView(centerText("Suche Bilder und Videos…")); return }
         if (swipeIndex >= swipeList.size) {
-            col.addView(centerText(if (swipeList.isEmpty()) "Keine neuen Bilder oder Videos. 🎉\nNeue Medien aus deinen Gruppen erscheinen hier."
+            col.addView(centerText(if (swipeList.isEmpty()) "Keine neuen Bilder oder Videos. 🎉\nNeue Medien aus deinen Gruppen erscheinen hier.\nÄltere Bilder: Menü ⋮ › „Ältere Bilder nachholen“."
             else "Fertig! Alle ${swipeList.size} angesehen. 🎉"))
             return
         }

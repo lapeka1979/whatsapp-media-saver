@@ -11,8 +11,8 @@ android {
         applicationId = "de.oli.wagruppe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "3.1"
     }
 
     signingConfigs {
@@ -30,4 +30,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_1_8
     }
     kotlinOptions { jvmTarget = "1.8" }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

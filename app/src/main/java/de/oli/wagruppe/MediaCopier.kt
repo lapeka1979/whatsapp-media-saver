@@ -121,7 +121,7 @@ object MediaCopier {
         for (f in files) {
             val m = f.file.lastModified()
             // letzte Gruppen-Nachricht vor (oder kurz nach) dem Speicherzeitpunkt der Datei
-            val ev = events.lastOrNull { m >= it.time - 20_000L && m <= it.time + window }
+            val ev = Matching.eventFor(m, events, window)
             val group = when {
                 ev != null -> known[ev.group.lowercase()]!!
                 f.inPrivate && doPrivate -> groups.first()
@@ -132,7 +132,21 @@ object MediaCopier {
             out.add(Candidate(f.file, group, video, Prefs.isSeenFile(c, f.file.absolutePath + "|" + f.file.length())))
         }
         Prefs.setLastRun(c, System.currentTimeMillis())
+        Diag.log(c, "Suche: ${events.size} Gruppen-Nachrichten, ${files.size} Dateien geprüft, ${out.size} zugeordnet, Ordner: ${mediaRoots().size}")
         return out.sortedByDescending { it.time }
+    }
+
+    /**
+     * „Nachholen“: alle Bilder/Videos aus allen Chats seit [sinceMs], ohne Gruppen-Zuordnung.
+     * Gespeichert wird ins Album von [targetGroup]; man wählt selbst aus, was dazugehört.
+     */
+    fun findRecent(c: Context, sinceMs: Long, targetGroup: String): List<Candidate> {
+        val files = ArrayList<Found>()
+        mediaRoots().forEach { walk(it, false, files, sinceMs) }
+        return files.filter { it.file.lastModified() >= sinceMs && wanted(c, it) }.map {
+            val video = it.kind == Kind.VIDEO || it.file.name.endsWith(".mp4", true)
+            Candidate(it.file, targetGroup, video, Prefs.isSeenFile(c, it.file.absolutePath + "|" + it.file.length()))
+        }.sortedByDescending { it.time }
     }
 
     /** Speichert die ausgewählten Dateien, jeweils ins Album ihrer Gruppe. */
@@ -170,6 +184,7 @@ object MediaCopier {
             res?.entries?.add(entry)
             CopyResult.COPIED
         } catch (e: Exception) {
+            Diag.log(c, "Kopieren fehlgeschlagen: ${f.name}: $e")
             CopyResult.ERROR
         }
     }

@@ -6,43 +6,48 @@ import android.service.notification.StatusBarNotification
 
 /**
  * Bewusst minimal: Android weckt diesen Dienst nur kurz, wenn eine Benachrichtigung erscheint.
- * Er merkt sich dann lediglich "Nachricht aus Gruppe X um Uhrzeit Y". Er kopiert nichts,
- * liest keine Dateien, läuft nicht dauerhaft und hat keine Internet-Berechtigung.
- * Das eigentliche Kopieren passiert erst, wenn du die App öffnest.
+ * Er merkt sich dann lediglich "Nachricht aus Gruppe X um Uhrzeit Y" und die Namen der zuletzt
+ * gesehenen WhatsApp-Chats. Er kopiert nichts, liest keine Dateien und läuft nicht dauerhaft.
  */
 class WaNotificationListener : NotificationListenerService() {
 
+    override fun onListenerDisconnected() {
+        Diag.log(this, "Benachrichtigungs-Dienst getrennt")
+    }
+
     override fun onListenerConnected() {
         Prefs.setListenerConnected(this)
+        Diag.log(this, "Benachrichtigungs-Dienst verbunden")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        // Ein Fehler hier darf nie die App oder WhatsApp-Benachrichtigungen stören
+        try { handle(sbn) } catch (e: Throwable) { Diag.log(this, "Fehler im Benachrichtigungs-Dienst: $e") }
+    }
+
+    private fun handle(sbn: StatusBarNotification) {
         if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
         val n = sbn.notification ?: return
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        val groups = Prefs.groups(this)
-        if (groups.isEmpty()) return
-
         val ex = n.extras
-        val titles = listOfNotNull(
-            ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString(),
-            ex.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-            ex.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
-        )
-        val group = groups.firstOrNull { g -> titles.any { matches(it, g) } } ?: return
-        Prefs.addEvent(this, group, sbn.postTime)
+        val titles = ArrayList<String>()
+        fun add(cs: CharSequence?) { cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { titles.add(it) } }
+        add(ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))
+        add(ex.getCharSequence(Notification.EXTRA_TITLE))
+        add(ex.getCharSequence(Notification.EXTRA_TITLE_BIG))
+        add(ex.getCharSequence(Notification.EXTRA_SUB_TEXT))
+        add(ex.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))
+        if (titles.isEmpty()) return
+
+        // Sammel-Benachrichtigung ("5 Nachrichten aus 3 Chats") nicht auswerten: sie enthält auch alte Zeilen
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val name = Matching.cleanTitle(titles.first())
+        if (!name.equals("WhatsApp", true)) Prefs.addSeenChat(this, name)
+
+        val group = Matching.findGroup(titles, Prefs.groups(this))
+        val isGroup = ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
+        Diag.log(this, "WhatsApp-Benachrichtigung: " + titles.distinct().joinToString(" | ") { "„$it“" } +
+            (if (isGroup) " [Gruppe]" else "") + " → " + (group?.let { "erkannt als „$it“" } ?: "keine eingestellte Gruppe"))
+        if (group != null) Prefs.addEvent(this, group, sbn.postTime)
     }
 
-    companion object {
-        /** "Gruppe (3 Nachrichten): Anna" -> "Gruppe" */
-        fun cleanTitle(t: String): String =
-            t.substringBefore(": ").replace(Regex("\\s*\\(\\d+[^)]*\\)\\s*$"), "").trim()
-
-        fun matches(title: String, group: String): Boolean {
-            val a = title.trim().lowercase()
-            val g = group.trim().lowercase()
-            if (g.isEmpty()) return false
-            return a == g || a.startsWith("$g:") || a.startsWith("$g (") || cleanTitle(a) == g
-        }
-    }
 }

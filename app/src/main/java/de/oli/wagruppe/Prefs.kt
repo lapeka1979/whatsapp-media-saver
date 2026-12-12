@@ -81,6 +81,19 @@ object Prefs {
         return (0 until a.length()).map { val o = a.getJSONObject(it); GroupEvent(o.getString("g"), o.getLong("t")) }
     }
 
+    /** Zuletzt gesehene WhatsApp-Chatnamen (nur Namen), damit man den Gruppennamen exakt übernehmen kann. */
+    @Synchronized
+    fun addSeenChat(c: Context, name: String) {
+        if (name.isBlank()) return
+        val list = seenChats(c).filter { it != name }
+        sp(c).edit().putString("seen_chats", JSONArray(listOf(name) + list.take(9)).toString()).apply()
+    }
+
+    fun seenChats(c: Context): List<String> {
+        val a = JSONArray(sp(c).getString("seen_chats", "[]"))
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
     fun lastEventTime(c: Context, group: String): Long = sp(c).getLong("last_event_" + group.lowercase(), 0L)
 
     fun lastListenerTime(c: Context): Long = sp(c).getLong("listener_connected", 0L)

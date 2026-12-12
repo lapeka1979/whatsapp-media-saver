@@ -63,6 +63,12 @@ class SetupActivity : Activity() {
                     setText(Prefs.groups(this@SetupActivity).firstOrNull() ?: "")
                 }
                 box.addView(edit)
+                Prefs.seenChats(this).take(6).forEach { c ->
+                    box.addView(TextView(this).apply {
+                        text = "↳ $c"; textSize = 16f; setTextColor(Ui.DARK_GREEN); setPadding(dp(8), dp(6), 0, dp(6))
+                        setOnClickListener { edit.setText(c) }
+                    })
+                }
                 box.addView(bigButton("Fertig") {
                     val name = edit.text.toString().trim()
                     if (name.isEmpty()) { edit.error = "Bitte Gruppennamen eintragen"; return@bigButton }

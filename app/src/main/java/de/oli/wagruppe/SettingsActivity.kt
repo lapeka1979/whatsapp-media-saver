@@ -103,6 +103,19 @@ class SettingsActivity : Activity() {
             startActivity(Intent(this, SetupActivity::class.java))
         })
 
+        root.addView(title("Diagnose"))
+        root.addView(small("Falls etwas nicht klappt: Protokoll teilen und an Claude schicken. Es enthält Chat-Namen und Zeiten, keine Nachrichtentexte."))
+        root.addView(button("Diagnose-Protokoll teilen") {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "WA Gruppen-Saver Diagnose")
+                .putExtra(Intent.EXTRA_TEXT, Diag.text(this))
+            startActivity(Intent.createChooser(send, "Protokoll teilen"))
+        })
+        root.addView(button("Diagnose-Protokoll anzeigen") {
+            android.app.AlertDialog.Builder(this).setMessage(Diag.text(this)).setPositiveButton("OK", null)
+                .setNeutralButton("Leeren") { _, _ -> Diag.clear(this) }.show()
+        })
+
         root.addView(title("Verlauf"))
         historyBox = vbox(); root.addView(historyBox)
 
@@ -184,6 +197,14 @@ class SettingsActivity : Activity() {
 
     private fun refreshGroups() {
         groupsBox.removeAllViews()
+        val seen = Prefs.seenChats(this).filter { c -> Prefs.groups(this).none { it.equals(c, true) } }
+        if (seen.isNotEmpty()) {
+            groupsBox.addView(small("Zuletzt gesehene WhatsApp-Chats, antippen zum Hinzufügen (übernimmt den Namen exakt):"))
+            for (c in seen) groupsBox.addView(TextView(this).apply {
+                text = "＋ $c"; textSize = 16f; setTextColor(Ui.DARK_GREEN); setPadding(dp(8), dp(8), 0, dp(8))
+                setOnClickListener { Prefs.setGroups(this@SettingsActivity, Prefs.groups(this@SettingsActivity) + c); refresh() }
+            })
+        } else groupsBox.addView(small("Tipp: Sobald eine WhatsApp-Nachricht kommt, erscheint der Chatname hier zum Antippen."))
         for (g in Prefs.groups(this)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(TextView(this).apply {
