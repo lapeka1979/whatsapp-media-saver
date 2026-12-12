@@ -54,6 +54,13 @@ object MediaCopier {
         return result
     }
 
+    /** Für die Diagnose: wie viele Bilder/Videos liegen in den WhatsApp-Ordnern (seit [since])? */
+    fun countFiles(since: Long): Int {
+        val files = ArrayList<Found>()
+        mediaRoots().forEach { walk(it, false, files, since) }
+        return files.count { it.file.lastModified() >= since }
+    }
+
     fun whatsAppFolderFound(): Boolean = mediaRoots().isNotEmpty()
 
     private fun kindOf(name: String): Kind? {
@@ -140,7 +147,8 @@ object MediaCopier {
             out.add(Candidate(f.file, group, video, Prefs.isSeenFile(c, f.file.absolutePath + "|" + f.file.length())))
         }
         Prefs.setLastRun(c, System.currentTimeMillis())
-        Diag.log(c, "Suche: ${events.size} Gruppen-Nachrichten, ${files.size} Dateien geprüft, ${out.size} zugeordnet, Ordner: ${mediaRoots().size}")
+        Diag.log(c, if (events.isEmpty() && !doPrivate) "Suche: noch keine Nachricht aus den Gruppen erkannt, daher nichts zuzuordnen"
+            else "Suche: ${events.size} Gruppen-Nachrichten, ${allEvents.size} Nachrichten insgesamt, ${files.size} Dateien geprüft, ${out.size} zugeordnet")
         markDuplicates(c, out)
         return out.sortedByDescending { it.time }
     }

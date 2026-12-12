@@ -18,7 +18,8 @@ class WaNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         Prefs.setListenerConnected(this)
-        Diag.log(this, "Benachrichtigungs-Dienst verbunden")
+        val active = try { activeNotifications?.count { it.packageName == "com.whatsapp" || it.packageName == "com.whatsapp.w4b" } ?: 0 } catch (_: Exception) { -1 }
+        Diag.log(this, "Benachrichtigungs-Dienst verbunden (gerade sichtbare WhatsApp-Benachrichtigungen: $active)")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {

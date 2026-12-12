@@ -29,8 +29,12 @@ object Diag {
         return "WA Gruppen-Saver $v · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL} · WhatsApp $wa\n" +
             "Gruppen: ${Prefs.groups(c).joinToString { "„$it“" }}\n" +
             "Dateizugriff: ${MediaCopier.hasStorageAccess(c)} · Benachrichtigungszugriff: ${Setup.notificationAccessGranted(c)} · " +
-            "Medienordner: ${MediaCopier.mediaRoots().joinToString { it.path.substringAfter("/0/") }}\n\n" + body
+            "Medienordner: ${MediaCopier.mediaRoots().joinToString { it.path.substringAfter("/0/") }}\n" +
+            "Dateien in WhatsApp-Ordnern: ${safeCount(86_400_000L)} (24 h), ${safeCount(7 * 86_400_000L)} (7 Tage)\n" +
+            "Gemerkte Nachrichten: ${Prefs.events(c).size} (davon Gruppe: ${Prefs.events(c).count { e -> Prefs.groups(c).any { it.equals(e.group, true) } }})\n\n" + body
     }
+
+    private fun safeCount(ms: Long) = try { MediaCopier.countFiles(System.currentTimeMillis() - ms).toString() } catch (e: Exception) { "?" }
 
     fun clear(c: Context) { c.getFileStreamPath(FILE).delete() }
 }
